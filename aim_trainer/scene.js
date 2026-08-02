@@ -10,23 +10,59 @@ class AimScene {
     this.onStatsUpdate=null;this.onComplete=null;this.onHitCallback=null;this.onAdsCallback=null;
     this.mouseEventTimes=[];this.rawEventCount=0;this._pollingTimeStart=0;
     this.gamepad=null;
+    this.gamepadSens=6.5; // 场景手柄灵敏度 (rad/s per 单位推幅, 默认线性4 全推转速), 由 TestControls 按玩家当前 Apex 设置校准
+    this.sceneSensScale=0.5; // 测试场景灵敏度缩放(用户反馈测试时灵敏度太高, 降一半使摇杆更可控易推满); 校准测得的转速按 1/scale 换算回游戏全推转速
+    this._calibStart=0;this._calibDuration=0;this.calibrationResult=null; // 全推校准状态
     this.gamepadTimestamps=[];this.aimSamples=[];this.aimSamplesX=[];this.aimSamplesY=[];this.peakStickX=0;this.peakStickY=0;this.sampleCount=0;
     this.isAds=false;
     this.trackingElapsed=0;this.trackingDuration=5;
-    // ★ 跟枪瞄准转移时间：新目标出现时记录，首次射击时计算差值
-    this.trackingTransferStart=0;
-    this._hasTransferShot=false;
+    // ★ 跟枪接触状态机:准心接触目标后才开始采样与计时
+    this.trackingEngaged=false;this.trackingTransferMs=null;
+    this.targetAngleSeries=[];this.aimAngleSeries=[];this.engagedRounds=0;this.unreachedRounds=0;
   }
   init(){
+    if(this.initialized)return; // 防重复初始化(calibrate 200ms 重试路径安全)
     var c=this.container,w=c.clientWidth,h=c.clientHeight;
-    if(w===0||h===0){var s=this;setTimeout(function(){s.init();},50);return;}
+    if(w===0||h===0){var s=this;this._initRetryTimer=setTimeout(function(){s.init();},50);return;}
     this.scene=new THREE.Scene();this.scene.background=new THREE.Color(0x0d1117);
     this.camera=new THREE.PerspectiveCamera(90,w/h,0.1,50);this.camera.position.set(0,0.5,0);this.camera.rotation.order='YXZ';
     this.renderer=new THREE.WebGLRenderer({antialias:true});this.renderer.setSize(w,h);this.renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
-    while(c.firstChild)c.removeChild(c.firstChild);c.appendChild(this.renderer.domElement);
+    // ★ 只移除已有 canvas, 保留覆盖层 DOM(准心/转速指示器/开镜遮罩/阶段提示) —— 此前 bug: while(removeChild) 清空容器导致校准阶段只剩 DOM 准心
+    for(var ci0=c.children.length-1;ci0>=0;ci0--){if(c.children[ci0].tagName==='CANVAS')c.removeChild(c.children[ci0]);}
+    c.appendChild(this.renderer.domElement);
     this.scene.add(new THREE.AmbientLight(0x8080a0,0.8));var dl=new THREE.DirectionalLight(0xffffff,1.0);dl.position.set(5,10,5);this.scene.add(dl);
     this.scene.add(new THREE.HemisphereLight(0x8888ff,0x444422,0.4));
     var g=new THREE.GridHelper(20,20,0x444466,0x333355);g.position.y=-0.5;this.scene.add(g);
+    // ★ 全推校准参照物: 360° 刻度环 + 12 条刻度线 + 顶部方向标记, 校准模式显示
+    //   让玩家在灰色背景中清晰看到准心移动量(随视角转动)
+    this.calibRing=new THREE.Mesh(
+      new THREE.RingGeometry(2.8,3.0,64),
+      new THREE.MeshBasicMaterial({color:0x58a6ff,side:THREE.DoubleSide,transparent:true,opacity:0.25})
+    );
+    this.calibRing.position.set(0,0,-6);
+    this.scene.add(this.calibRing);
+    this.calibTicks=[];
+    for(var ti=0;ti<12;ti++){
+      var ang=ti/12*Math.PI*2;
+      var len=(ti%3===0)?0.55:0.28;
+      var p1=new THREE.Vector3(Math.cos(ang)*2.6,Math.sin(ang)*2.6,0);
+      var p2=new THREE.Vector3(Math.cos(ang)*(2.6+len),Math.sin(ang)*(2.6+len),0);
+      var tick=new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([p1,p2]),
+        new THREE.LineBasicMaterial({color:0x58a6ff})
+      );
+      tick.position.z=-6;
+      this.scene.add(tick);
+      this.calibTicks.push(tick);
+    }
+    // 顶部方向标记(0° 处加粗红点, 作为转动参照)
+    this.calibMark=new THREE.Mesh(
+      new THREE.SphereGeometry(0.12,12,12),
+      new THREE.MeshBasicMaterial({color:0xff5555})
+    );
+    this.calibMark.position.set(0,2.6,-6);
+    this.scene.add(this.calibMark);
+    this._setCalibRingVisible(false);
     this._bindEvents();var s=this;
     this._resizeHandler=function(){var w2=s.container.clientWidth,h2=s.container.clientHeight;if(w2>0&&h2>0){s.camera.aspect=w2/h2;s.camera.updateProjectionMatrix();s.renderer.setSize(w2,h2);}};
     window.addEventListener('resize',this._resizeHandler);this.initialized=true;this._animate();
@@ -47,10 +83,16 @@ class AimScene {
         s.yaw-=ce.movementX*s.sensitivity;s.pitch-=ce.movementY*s.sensitivity;
         s.pitch=Math.max(-Math.PI/2.2,Math.min(Math.PI/2.2,s.pitch));
         if(s.activeTarget&&!s.activeTarget.hit&&s.activeTarget.type==='moving'){
-          var d=new THREE.Vector3(0,0,-1),e2=new THREE.Euler(s.pitch,s.yaw,0,'YXZ');d.applyEuler(e2);
-          var t=s.activeTarget.getPos().clone().sub(s.camera.position).normalize();
-          s.trackingSamples.push({deviation:d.angleTo(t),timestamp:performance.now()});
-        }
+          if(!s.trackingEngaged)s._checkTrackingEngage();
+          if(s.trackingEngaged){
+            var d=new THREE.Vector3(0,0,-1),e2=new THREE.Euler(s.pitch,s.yaw,0,'YXZ');d.applyEuler(e2);
+            var t=s.activeTarget.getPos().clone().sub(s.camera.position);
+            var dist=t.length();
+            s.trackingSamples.push({deviation:d.angleTo(t.normalize()),timestamp:performance.now(),m:s.mode});
+            s._recordTargetAngle(t,dist);
+            s.aimAngleSeries.push({az:s.yaw,el:s.pitch,t:performance.now()});if(s.aimAngleSeries.length>4000)s.aimAngleSeries.shift();
+          }
+        }else if(s.activeTarget&&!s.activeTarget.hit){s._trackAimContact();}
       }
     });
     document.addEventListener('mousedown',function(e){
@@ -66,105 +108,225 @@ class AimScene {
     var r=new THREE.Raycaster(this.camera.position,d,0.1,20),hits=r.intersectObject(this.activeTarget.mesh);
     var now=performance.now(),age=this.activeTarget.getAge(),tType=this.activeTarget.type;
     if(hits.length>0){
-      // ★ 跟枪模式：移动目标—记录瞄准转移时间，但不切换目标，不标记hit
+      // ★ 移动球命中分流: ADS(开镜拉枪)模式 → 记录+标记 hit+切下一轮(轮次+1);
+      //   tracking(跟枪)模式 → 持续跟踪不切目标
       if(tType==='moving'){
-        if(!this._hasTransferShot&&this.trackingTransferStart>0){
-          var transferMs=now-this.trackingTransferStart;
-          this.trackingTransfers.push(transferMs);
-          this._hasTransferShot=true;
+        if(this.mode==='ads'){
+          var aimTime=this._aimContactTime?(now-this._aimContactTime):(age*1000);
+          // ads 标志记录是否开镜命中(报告统计开镜命中率); 未开镜命中也切换, 保证流程不卡死
+          this.adsShots.push({hit:true,reactionTime:age*1000,aimTime:aimTime,ads:this.isAds,targetPos:this.activeTarget.getPos().clone(),timestamp:now});
+          this.activeTarget.onHit();
+          if(this.onHitCallback)this.onHitCallback();
+          this._nextTarget(); // 轮次 +1
+          return;
         }
-        // 视觉反馈（命中闪烁）但不改变目标状态
+        // tracking: 转移时间已在首次接触时记录(_checkTrackingEngage),此处仅视觉反馈
         if(this.onHitCallback)this.onHitCallback();
         return;
       }
       this.activeTarget.onHit();if(this.onHitCallback)this.onHitCallback();
       if(tType==='static'){
-        if(this.isAds)this.adsShots.push({hit:true,reactionTime:age*1000,targetPos:this.activeTarget.getPos().clone(),timestamp:now});
-        else this.flickShots.push({hit:true,reactionTime:age*1000,targetPos:this.activeTarget.getPos().clone(),hitPos:hits[0].point.clone(),timestamp:now});
+        // ★ 接触→命中瞄准耗时:首次接触(准心进目标角半径)到命中的时间
+        var aimTime=this._aimContactTime?(now-this._aimContactTime):(age*1000);
+        if(this.isAds)this.adsShots.push({hit:true,reactionTime:age*1000,aimTime:aimTime,ads:true,targetPos:this.activeTarget.getPos().clone(),timestamp:now});
+        else this.flickShots.push({hit:true,reactionTime:age*1000,aimTime:aimTime,targetPos:this.activeTarget.getPos().clone(),hitPos:hits[0].point.clone(),timestamp:now});
       }
       this._nextTarget();
+    }else if(tType==='moving'&&this.mode==='ads'){
+      // ★ ADS 开镜拉枪未命中: 记录 miss 并推进下一轮(拉枪语义, 使开镜命中率统计有意义)
+      this.adsShots.push({hit:false,reactionTime:age*1000,aimTime:null,ads:this.isAds,targetPos:this.activeTarget.getPos().clone(),timestamp:now});
+      this._nextTarget();
     }else if(tType==='static'&&!this.isAds){
-      this.flickShots.push({hit:false,reactionTime:age*1000,targetPos:this.activeTarget.getPos().clone(),timestamp:now});
+      this.flickShots.push({hit:false,reactionTime:age*1000,aimTime:null,targetPos:this.activeTarget.getPos().clone(),timestamp:now});
     }
   }
   _nextTarget(){
     if(this.activeTarget){this.activeTarget.removeFrom(this.scene);var i=this.targets.indexOf(this.activeTarget);if(i>=0)this.targets.splice(i,1);this.activeTarget=null;}
     if(this.mode==='tracking'){
       if(this.round>=this.maxRounds){this._finishScenario();return;}
-      this.round++;this.trackingElapsed=0;this._spawn('moving',15);
-      // ★ 新目标出现，重置瞄准转移计时
-      this.trackingTransferStart=performance.now();
-      this._hasTransferShot=false;
+      this.round++;this.trackingElapsed=0;this.trackingEngaged=false;this.trackingTransferMs=null;this._spawn('moving',15,(this.round-1)%4);
       return;
     }
     if(this.round>=this.maxRounds){this._finishScenario();return;}
     this.round++;
-    this._spawn('static',8);
+    // ★ ADS 阶段: 开镜拉枪移动球(中快档 2, 8s 超时与拉枪一致), 命中即切由 _fireShot 分流处理
+    if(this.mode==='ads'){this.trackingElapsed=0;this.trackingEngaged=false;this.trackingTransferMs=null;this._spawn('moving',8,2);}
+    else this._spawn('static',8);
     if(this.mode==='ads'){this.isAds=false;this.yaw=0;this.pitch=0;if(this.onAdsCallback)this.onAdsCallback(false);}
   }
-  _spawn(type,timeout){
+  _spawn(type,timeout,speedLevel){
     var x=(Math.random()-0.5)*6,y=(Math.random()-0.5)*3+0.5,z=-(3+Math.random()*4);
-    var size=0.2+Math.random()*0.2,target=new AimTarget(type,new THREE.Vector3(x,y,z),size,0);
+    var size=0.2+Math.random()*0.2,target=new AimTarget(type,new THREE.Vector3(x,y,z),size,0,speedLevel);
     this.targets.push(target);this.scene.add(target.mesh);this.scene.add(target.ring);
     this.activeTarget=target;this.targetSpawnTime=performance.now();this.targetTimeout=timeout||8;
+    this._aimContactTime=null; // 每个新目标重置接触计时
     this._emitStats();
   }
   start(mode,rounds){
     if(this.running)return;
     if(!this.initialized){this.init();var s=this;setTimeout(function(){s.start(mode,rounds);},200);return;}
     this.flickShots=[];this.trackingSamples=[];this.trackingTransfers=[];this.adsShots=[];this.mouseEventTimes=[];this.rawEventCount=0;this._pollingTimeStart=0;
+    // ★ 重置摇杆采集(校准阶段的满推样本不得残流进测试统计)
+    this.aimSamplesX=[];this.aimSamplesY=[];this.peakStickX=0;this.peakStickY=0;this.sampleCount=0;
+    this.targetAngleSeries=[];this.aimAngleSeries=[];this.engagedRounds=0;this.unreachedRounds=0;this.trackingEngaged=false;this.trackingTransferMs=null;
     this.round=1;this.mode=mode||'flick';this.maxRounds=rounds||10;
     this.isAds=false;
     this.clock=new THREE.Clock();
     this.running=true;this.testStartTime=performance.now();
     if(!this.isLocked)this.renderer.domElement.requestPointerLock();
     if(this.mode==='ads'){this.yaw=0;this.pitch=0;}
-    if(this.mode==='tracking'){this.trackingElapsed=0;this._spawn('moving',15);this.trackingTransferStart=performance.now();this._hasTransferShot=false;}
+    if(this.mode==='tracking'){this.trackingElapsed=0;this.trackingEngaged=false;this.trackingTransferMs=null;this._spawn('moving',15,0);}
+    else if(this.mode==='ads'){this.trackingElapsed=0;this.trackingEngaged=false;this.trackingTransferMs=null;this._spawn('moving',8,2);}
     else this._spawn('static',8);
     this._emitStats();
   }
-  stop(){this.running=false;this.mode=null;this._clear();if(document.pointerLockElement===this.renderer.domElement)document.exitPointerLock();}
+  stop(){this.running=false;this.mode=null;this._clear();this._setCalibRingVisible(false);if(this.renderer&&document.pointerLockElement===this.renderer.domElement)document.exitPointerLock();}
   _clear(){for(var i=0;i<this.targets.length;i++)this.targets[i].removeFrom(this.scene);this.targets=[];this.activeTarget=null;}
   _finishScenario(){this.running=false;this._clear();if(this.onComplete)this.onComplete(this._getResults());}
   _getResults(){
     var r={flickStats:null,trackingStats:null,adsStats:null,pollingRate:null,gamepadPollingRate:null};
     if(this.rawEventCount>2&&this._pollingTimeStart){var elapsed=performance.now()-this._pollingTimeStart;r.pollingRate=elapsed>0?Math.round(this.rawEventCount/elapsed*1000):null;}else if(this.mouseEventTimes.length>2){var t=this.mouseEventTimes,d=[];for(var i=1;i<t.length;i++)d.push(t[i]-t[i-1]);d.sort(function(a,b){return a-b;});var st=Math.floor(d.length*0.1),en=Math.ceil(d.length*0.9),mid=d.slice(st,en),avg=mid.reduce(function(a,b){return a+b;},0)/mid.length;r.pollingRate=avg>0?Math.round(1000/avg):null;}
-    if(this.flickShots.length>0){var h=this.flickShots.filter(function(s){return s.hit;}).length;r.flickStats={total:this.flickShots.length,hits:h,accuracy:h/this.flickShots.length,avgReactionTime:this.flickShots.length?this.flickShots.reduce(function(a,s){return a+s.reactionTime;},0)/this.flickShots.length:0};}
-    if(this.trackingSamples.length>0){var de=this.trackingSamples.map(function(s){return s.deviation;}),av=de.reduce(function(a,b){return a+b;},0)/de.length;var transAvg=this.trackingTransfers.length>0?this.trackingTransfers.reduce(function(a,b){return a+b;},0)/this.trackingTransfers.length:null;r.trackingStats={samples:this.trackingSamples.length,avgDeviation:av,maxDeviation:Math.max.apply(null,de),timeOnTarget:de.filter(function(d){return d<0.2;}).length/de.length,trackingScore:Math.max(0,Math.min(1,1-av*2)),avgTransferTime:transAvg};}
-    if(this.adsShots.length>0){var h2=this.adsShots.filter(function(s){return s.hit;}).length;r.adsStats={total:this.adsShots.length,hits:h2,accuracy:h2/this.adsShots.length,avgReactionTime:this.adsShots.length?this.adsShots.reduce(function(a,s){return a+s.reactionTime;},0)/this.adsShots.length:0};}
+    if(this.flickShots.length>0){var h=this.flickShots.filter(function(s){return s.hit;}).length;var aimArr=this.flickShots.filter(function(s){return s.aimTime!=null;}).map(function(s){return s.aimTime;});r.flickStats={total:this.flickShots.length,hits:h,accuracy:h/this.flickShots.length,avgReactionTime:this.flickShots.length?this.flickShots.reduce(function(a,s){return a+s.reactionTime;},0)/this.flickShots.length:0,avgAimTime:aimArr.length?aimArr.reduce(function(a,b){return a+b;},0)/aimArr.length:null};}
+    // ★ 跟枪统计仅用 tracking 阶段样本(过滤 ads 阶段, 避免开镜数据污染); ads 阶段另计独立统计
+    var trkSamples=this.trackingSamples.filter(function(x){return x.m!=='ads';});
+    var adsSamples=this.trackingSamples.filter(function(x){return x.m==='ads';});
+    if(adsSamples.length>0){var ade=adsSamples.map(function(s){return s.deviation;}),aav=ade.reduce(function(a,b){return a+b;},0)/ade.length;r.adsTracking={samples:adsSamples.length,avgDeviation:aav,maxDeviation:Math.max.apply(null,ade),timeOnTarget:ade.filter(function(d){return d<0.2;}).length/ade.length,trackingScore:Math.max(0,Math.min(1,1-aav*2))};}
+    if(trkSamples.length>0){var de=trkSamples.map(function(s){return s.deviation;}),av=de.reduce(function(a,b){return a+b;},0)/de.length;var transAvg=this.trackingTransfers.length>0?this.trackingTransfers.reduce(function(a,b){return a+b;},0)/this.trackingTransfers.length:null;r.trackingStats={samples:trkSamples.length,avgDeviation:av,maxDeviation:Math.max.apply(null,de),timeOnTarget:de.filter(function(d){return d<0.2;}).length/de.length,trackingScore:Math.max(0,Math.min(1,1-av*2)),avgTransferTime:transAvg,rounds:this.engagedRounds+this.unreachedRounds,engagedRounds:this.engagedRounds,unreachedRounds:this.unreachedRounds,targetAngularSpeed:this._estimateTargetAngularSpeed(),playerAngularSpeed:this._estimatePlayerAngularSpeed()};}
+    else if(this.mode==='tracking'){r.trackingStats={samples:0,avgDeviation:null,maxDeviation:null,timeOnTarget:0,trackingScore:0,avgTransferTime:null,rounds:this.engagedRounds+this.unreachedRounds,engagedRounds:this.engagedRounds,unreachedRounds:this.unreachedRounds,targetAngularSpeed:null,playerAngularSpeed:null};}
+    if(this.adsShots.length>0){var h2=this.adsShots.filter(function(s){return s.hit;}).length;var aimArr2=this.adsShots.filter(function(s){return s.aimTime!=null;}).map(function(s){return s.aimTime;});r.adsStats={total:this.adsShots.length,hits:h2,accuracy:h2/this.adsShots.length,avgReactionTime:this.adsShots.length?this.adsShots.reduce(function(a,s){return a+s.reactionTime;},0)/this.adsShots.length:0,avgAimTime:aimArr2.length?aimArr2.reduce(function(a,b){return a+b;},0)/aimArr2.length:null};}
     // ★ 改用 GamepadCapture.getPollingRate() — 基于 gamepad.timestamp 的真实硬件轮询率
     if(window.__GAMEPAD__){r.gamepadPollingRate=window.__GAMEPAD__.getPollingRate();}if(this.aimSamplesX.length>0||this.aimSamplesY.length>0){var cs=function(d){if(!d||d.length<1)return null;var s=d.slice().sort(function(a,b){return Math.abs(a.i)-Math.abs(b.i);});var st=Math.floor(s.length*0.1),en=Math.ceil(s.length*0.9),mid=s.slice(st,en);var si=0,so=0,sio=0,sii=0;for(var i=0;i<mid.length;i++){var ai=Math.abs(mid[i].i),ao=Math.abs(mid[i].o);si+=ai;so+=ao;sio+=ai*ao;sii+=ai*ai;}var n=mid.length,sRatio=si>0?(so/n)/(si/n)*100:0,sSlope=sii>0?sio/sii:0;var segs=[],segSize=Math.max(1,Math.floor(s.length/8));for(var si2=0;si2<8;si2++){var a2=si2*segSize,b2=Math.min((si2+1)*segSize,s.length);if(a2>=s.length)break;var ssi=0,sso=0,sc2=0;for(var j2=a2;j2<b2;j2++){ssi+=Math.abs(s[j2].i);sso+=Math.abs(s[j2].o);sc2++;}segs.push({input:sc2?ssi/sc2:0,output:sc2?sso/sc2:0});}return{ratio:parseFloat(sRatio.toFixed(2)),intVal:Math.round(sRatio*15),slope:parseFloat(sSlope.toFixed(4)),curveData:segs,samples:s.length};};var sx=cs(this.aimSamplesX),sy=cs(this.aimSamplesY);if(sx||sy){r.stickSensitivity=sx||sy;r.stickSensitivity.ratioX=sx?sx.ratio:null;r.stickSensitivity.ratioY=sy?sy.ratio:null;r.stickSensitivity.peakX=parseFloat(this.peakStickX.toFixed(2));r.stickSensitivity.peakY=parseFloat(this.peakStickY.toFixed(2));r.stickSensitivity.totalSamples=this.sampleCount;}}
     return r;
   }
-  _emitStats(){var ts=0;if(this.trackingSamples.length>0){var d=this.trackingSamples.map(function(s){return s.deviation;});var a=d.reduce(function(x,y){return x+y;},0)/d.length;ts=Math.max(0,Math.min(1,1-a*2));}if(this.onStatsUpdate)this.onStatsUpdate({round:this.round,maxRounds:this.maxRounds,mode:this.mode,flickHits:this.flickShots.filter(function(s){return s.hit;}).length,flickTotal:this.flickShots.length,trackingSamples:this.trackingSamples.length,trackingScore:ts,adsHits:this.adsShots.filter(function(s){return s.hit;}).length,adsTotal:this.adsShots.length});}
+  _emitStats(){var ts=0;if(this.trackingSamples.length>0){var d=this.trackingSamples.map(function(s){return s.deviation;});var a=d.reduce(function(x,y){return x+y;},0)/d.length;ts=Math.max(0,Math.min(1,1-a*2));}
+    // ★ 实时手柄轮询率 (GamepadCapture 变化计数法 EWMA)
+    var prInfo=window.__GAMEPAD__?window.__GAMEPAD__.getLivePollingRate():null;
+    // ★ 校准实时转速: 最近 500ms 窗口的准心角速度(环绕归一化) + 剩余秒数 + 当前峰值推幅
+    var calibSpeed=null,calibRemain=null,calibPeak=null;
+    if(this.mode==='calibrate'){
+      calibRemain=Math.max(0,(this._calibStart+this._calibDuration-performance.now())/1000);
+      calibPeak=Math.max(this.peakStickX,this.peakStickY);
+      var arr=this.aimAngleSeries;if(arr&&arr.length>=2){
+        var cutoff=performance.now()-500,sum=0,n=0,lastT=null,lastAz=null;
+        // ★ 反向遍历(晚→早): 用 lastT−arr[ci].t(晚减早), 升序时间戳下该差恒为正
+        for(var ci=arr.length-1;ci>=0;ci--){
+          if(arr[ci].t<cutoff)break;
+          if(lastT!==null&&arr[ci].t<lastT){var dts=lastT-arr[ci].t;if(dts>0){var dAs=((arr[ci].az-lastAz+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI;sum+=Math.abs(dAs)/(dts/1000);n++;}}
+          lastT=arr[ci].t;lastAz=arr[ci].az;
+        }
+        if(n>0)calibSpeed=parseFloat((sum/n).toFixed(2));
+      }
+    }
+    if(this.onStatsUpdate)this.onStatsUpdate({round:this.round,maxRounds:this.maxRounds,mode:this.mode,flickHits:this.flickShots.filter(function(s){return s.hit;}).length,flickTotal:this.flickShots.length,trackingSamples:this.trackingSamples.length,trackingScore:ts,adsHits:this.adsShots.filter(function(s){return s.hit;}).length,adsTotal:this.adsShots.length,pollingHz:prInfo?prInfo.hz:null,pollingVsync:prInfo?prInfo.vsyncLimited:false,calibSpeed:calibSpeed,calibRemain:calibRemain,calibPeak:calibPeak});}
   _animate(){
     var s=this;requestAnimationFrame(function(){s._animate();});
-    var dt=this.clock.getDelta();this.camera.rotation.y=this.yaw;this.camera.rotation.x=this.pitch;
+    var dt=this.clock.getDelta();this._lastDt=dt;this.camera.rotation.y=this.yaw;this.camera.rotation.x=this.pitch;
     if(this.running)this._pollGamepad();
-    if(this.running&&this.mode==='tracking'&&this.activeTarget){this.trackingElapsed+=dt;if(this.trackingElapsed>=this.trackingDuration){this._advanceTracking();}}
-    if(this.running&&this.activeTarget&&!this.activeTarget.hit&&this.mode!=='tracking'&&(performance.now()-this.targetSpawnTime)/1000>this.targetTimeout){this.activeTarget.removeFrom(this.scene);var i2=this.targets.indexOf(this.activeTarget);if(i2>=0)this.targets.splice(i2,1);this.activeTarget=null;this._nextTarget();}
+    // ★ 校准模式每帧刷新 HUD(实时转速指示器) —— _emitStats 只在 _spawn 时调用, 校准无目标必须每帧补发
+    if(this.running&&this.mode==='calibrate'){this._emitStats();}
+    if(this.running&&this.mode==='calibrate'&&(performance.now()-this._calibStart)>=this._calibDuration){this._finishCalibration();}
+    // ★ ADS(开镜拉枪)由命中推进轮次, 不再按 5s 跟踪时长; 仅 tracking 模式计时
+    if(this.running&&this.mode==='tracking'&&this.activeTarget&&!this.activeTarget.hit){
+      this._checkTrackingEngage();
+      if(this.trackingEngaged)this.trackingElapsed+=dt;
+      if(this.trackingElapsed>=this.trackingDuration){this._advanceTracking(true);}
+    }
+    var targetAge=(performance.now()-this.targetSpawnTime)/1000;
+    if(this.running&&this.activeTarget&&!this.activeTarget.hit&&targetAge>this.targetTimeout){
+      if(this.mode==='tracking'&&!this.trackingEngaged){this._advanceTracking(false);}
+      else if(this.mode!=='tracking'){this.activeTarget.removeFrom(this.scene);var i2=this.targets.indexOf(this.activeTarget);if(i2>=0)this.targets.splice(i2,1);this.activeTarget=null;this._nextTarget();}
+    }
     this.targets=this.targets.filter(function(t){var a=t.update(dt);if(!a){t.removeFrom(s.scene);return false;}return true;});
     this.renderer.render(this.scene,this.camera);
   }
-  _advanceTracking(){
+  _advanceTracking(engaged){
     if(this.activeTarget){this.activeTarget.removeFrom(this.scene);var i=this.targets.indexOf(this.activeTarget);if(i>=0)this.targets.splice(i,1);this.activeTarget=null;}
+    if(engaged){this.engagedRounds++;}else{this.unreachedRounds++;}
+    this.trackingElapsed=0;this.trackingEngaged=false;this.trackingTransferMs=null;
     this._nextTarget();
   }
+  // ★ 接触判定:准心射线与目标方向夹角 ≤ 目标角半径 即视为接触(首次接触记录转移时间)
+  _checkTrackingEngage(){
+    if(this.trackingEngaged||!this.activeTarget||this.activeTarget.hit)return;
+    if(this.activeTarget.type!=='moving')return;
+    var d=new THREE.Vector3(0,0,-1),e=new THREE.Euler(this.pitch,this.yaw,0,'YXZ');d.applyEuler(e);
+    var t=this.activeTarget.getPos().clone().sub(this.camera.position);
+    var dist=t.length();if(dist<0.001)return;
+    var dev=d.angleTo(t.normalize());
+    var thetaR=this.activeTarget.getAngularRadius(this.camera.position);
+    if(dev<=thetaR){
+      this.trackingEngaged=true;
+      this.trackingTransferMs=performance.now()-this.targetSpawnTime;
+      // ★ 仅 tracking 模式记录转移时间(ads 阶段为拉枪式, 转移时间不混入跟枪统计)
+      if(this.mode==='tracking')this.trackingTransfers.push(this.trackingTransferMs);
+    }
+  }
+  // ★ 静态/ADS 目标:记录首次接触时间(用于接触→命中瞄准耗时)
+  _trackAimContact(){
+    if(this._aimContactTime!==null||!this.activeTarget||this.activeTarget.hit)return;
+    if(this.activeTarget.type==='moving')return;
+    var d=new THREE.Vector3(0,0,-1),e=new THREE.Euler(this.pitch,this.yaw,0,'YXZ');d.applyEuler(e);
+    var t=this.activeTarget.getPos().clone().sub(this.camera.position);
+    var dist=t.length();if(dist<0.001)return;
+    var dev=d.angleTo(t.normalize());
+    var thetaR=this.activeTarget.getAngularRadius(this.camera.position);
+    if(dev<=thetaR){this._aimContactTime=performance.now();}
+  }
+  // ★ 记录目标方位角序列(用于估计目标角速度 ω_target, 供 Apex 灵敏度推导)
+  _recordTargetAngle(toTargetUnit,dist){
+    var az=Math.atan2(toTargetUnit.x,-toTargetUnit.z);
+    var el=Math.asin(Math.max(-1,Math.min(1,toTargetUnit.y)));
+    this.targetAngleSeries.push({az:az,el:el,t:performance.now()});
+    if(this.targetAngleSeries.length>4000)this.targetAngleSeries.shift();
+  }
+  // ★ 角速度 95 百分位(rad/s):相邻样本球面角距离 / 时间差(通用, 目标/准心序列均可)
+  _estimateAngularSpeed(series){
+    var s=series;if(!s||s.length<3)return null;
+    var speeds=[];
+    for(var i=1;i<s.length;i++){
+      var dt=s[i].t-s[i-1].t;if(dt<=0||dt>100)continue;
+      var dAz=s[i].az-s[i-1].az;
+      // ★ ±π 环绕归一化: 方位角跨 ±π 边界(如 3.1 → -3.1)时取最短角距,
+      //   避免转圈/大幅扫射时 dAz≈2π 导致角速度严重高估
+      dAz=((dAz+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI;
+      var dEl=s[i].el-s[i-1].el;
+      var cosEl=Math.cos((s[i].el+s[i-1].el)/2);
+      var ang=Math.sqrt(dAz*dAz*cosEl*cosEl+dEl*dEl);
+      speeds.push(ang/(dt/1000));
+    }
+    if(speeds.length<3)return null;
+    speeds.sort(function(a,b){return a-b;});
+    var idx=Math.floor(speeds.length*0.95);
+    return parseFloat(speeds[Math.min(idx,speeds.length-1)].toFixed(4));
+  }
+  _estimateTargetAngularSpeed(){return this._estimateAngularSpeed(this.targetAngleSeries);}
+  _estimatePlayerAngularSpeed(){return this._estimateAngularSpeed(this.aimAngleSeries);}
   _pollGamepad(){
     if(!window.__GAMEPAD__)return;
     var gp=window.__GAMEPAD__;
     var state=gp.poll();
     if(!state)return;
     if(state.axes[2]||state.axes[3]){
-      var lh=this.leftHanded;var aimX=lh?state.axes[0]:state.axes[2];var aimY=lh?state.axes[1]:state.axes[3];var ix=this.invertX?-1:1;var iy=this.invertY?1:-1;if(typeof console!=='undefined')console.log('[DBG] invertX='+this.invertX+' invertY='+this.invertY+' iy='+iy);this.yaw-=aimX*0.008*ix;this.pitch+=aimY*0.008*iy;
+      var lh=this.leftHanded;var aimX=lh?state.axes[0]:state.axes[2];var aimY=lh?state.axes[1]:state.axes[3];var ix=this.invertX?-1:1;var iy=this.invertY?1:-1;var gdt=this._lastDt||0.016;this.yaw-=aimX*this.gamepadSens*gdt*ix;this.pitch+=aimY*this.gamepadSens*gdt*iy;
       
       this.pitch=Math.max(-Math.PI/2.2,Math.min(Math.PI/2.2,this.pitch));
+      // ★ 全推校准模式: 持续记录准心角度序列(推满转圈 → 全推角速度)
+      if(this.mode==='calibrate'){
+        this.aimAngleSeries.push({az:this.yaw,el:this.pitch,t:performance.now()});
+        if(this.aimAngleSeries.length>4000)this.aimAngleSeries.shift();
+      }
       this.gamepadTimestamps.push(performance.now());if(this.gamepadTimestamps.length>200)this.gamepadTimestamps.shift();if(Math.abs(aimX)>0.01){this.aimSamplesX.push({i:aimX,o:aimX*0.008*ix});if(this.aimSamplesX.length>2000)this.aimSamplesX.shift();if(Math.abs(aimX)>this.peakStickX)this.peakStickX=Math.abs(aimX);}if(Math.abs(aimY)>0.01){this.aimSamplesY.push({i:aimY,o:aimY*0.008*iy});if(this.aimSamplesY.length>2000)this.aimSamplesY.shift();if(Math.abs(aimY)>this.peakStickY)this.peakStickY=Math.abs(aimY);}this.sampleCount++;
       if(this.activeTarget&&!this.activeTarget.hit&&this.activeTarget.type==='moving'){
-        var d2=new THREE.Vector3(0,0,-1),e2=new THREE.Euler(this.pitch,this.yaw,0,'YXZ');d2.applyEuler(e2);
-        var t=this.activeTarget.getPos().clone().sub(this.camera.position).normalize();
-        this.trackingSamples.push({deviation:d2.angleTo(t),timestamp:performance.now()});
-      }
+        if(!this.trackingEngaged)this._checkTrackingEngage();
+        if(this.trackingEngaged){
+          var d2=new THREE.Vector3(0,0,-1),e2=new THREE.Euler(this.pitch,this.yaw,0,'YXZ');d2.applyEuler(e2);
+          var t=this.activeTarget.getPos().clone().sub(this.camera.position);
+          var dist=t.length();
+          this.trackingSamples.push({deviation:d2.angleTo(t.normalize()),timestamp:performance.now(),m:this.mode});
+          this._recordTargetAngle(t,dist);
+          this.aimAngleSeries.push({az:this.yaw,el:this.pitch,t:performance.now()});if(this.aimAngleSeries.length>4000)this.aimAngleSeries.shift();
+        }
+      }else if(this.activeTarget&&!this.activeTarget.hit){this._trackAimContact();}
     }
     var now=performance.now();
     if(!this._lastFire)this._lastFire=0;
@@ -175,6 +337,36 @@ class AimScene {
     if(fire&&now-this._lastFire>150){this._fireShot();this._lastFire=now;}
     if(gp.buttonJustPressed('lt')&&this.mode!=='tracking'){this.isAds=!this.isAds;if(this.onAdsCallback)this.onAdsCallback(this.isAds);if(this.isAds){this.yaw=0;this.pitch=0;}}
   }
-  destroy(){this.running=false;this.initialized=false;this._clear();if(this.renderer){this.renderer.dispose();this.container.innerHTML='';}if(this._resizeHandler)window.removeEventListener('resize',this._resizeHandler);if(document.pointerLockElement===this.renderer&&this.renderer)document.exitPointerLock();}
+  // ★ 全推校准参照环显隐控制
+  _setCalibRingVisible(v){
+    if(this.calibRing)this.calibRing.visible=v;
+    if(this.calibMark)this.calibMark.visible=v;
+    if(this.calibTicks){for(var i=0;i<this.calibTicks.length;i++)this.calibTicks[i].visible=v;}
+  }
+  // ★ 全推校准模式: 提示玩家将右摇杆推到底转 360° 数次, 直接测量全推角速度与全程推幅
+  calibrate(durationMs){
+    if(this.running)return;
+    // ★ 根因修复: 校准是测试第一步, 场景尚未初始化时必须调用 init()(与 start() 一致),
+    //   否则 initialized 恒 false → 无限 setTimeout 重试 → 刻度环不显示/摇杆无反应/轮询率 —(此前 bug)
+    if(!this.initialized){this.init();var s=this;this._calibRetryTimer=setTimeout(function(){s.calibrate(durationMs);},200);return;}
+    this.aimAngleSeries=[];this.peakStickX=0;this.peakStickY=0;
+    this.mode='calibrate';this.running=true;
+    this._calibStart=performance.now();this._calibDuration=durationMs||6000;
+    this.calibrationResult=null;
+    this._setCalibRingVisible(true);
+    if(!this.isLocked&&this.renderer)this.renderer.domElement.requestPointerLock();
+    this._emitStats();
+  }
+  _finishCalibration(){
+    this.running=false;
+    this._setCalibRingVisible(false);
+    var peak=Math.max(this.peakStickX,this.peakStickY);
+    var speed=this._estimatePlayerAngularSpeed(); // 场景内全推转速 (95 百分位)
+    // ★ 场景灵敏度缩放换算: 校准在 sceneSensScale 灵敏度下进行, 换算回游戏全推转速(capacity 对比用)
+    if(speed!==null&&this.sceneSensScale>0)speed=parseFloat((speed/this.sceneSensScale).toFixed(4));
+    this.calibrationResult={omegaFullPush:speed,peakStick:peak,duration:this._calibDuration};
+    if(this.onComplete)this.onComplete({calibration:this.calibrationResult});
+  }
+  destroy(){this.running=false;this.initialized=false;this._clear();if(this._calibRetryTimer){clearTimeout(this._calibRetryTimer);this._calibRetryTimer=null;}if(this._initRetryTimer){clearTimeout(this._initRetryTimer);this._initRetryTimer=null;}if(this.renderer){this.renderer.dispose();/* ★ 只移除 canvas, 保留覆盖层 DOM(与 init 对称, 支持第二轮测试) */for(var c0=this.container.children.length-1;c0>=0;c0--){if(this.container.children[c0].tagName==='CANVAS')this.container.removeChild(this.container.children[c0]);}}if(this._resizeHandler)window.removeEventListener('resize',this._resizeHandler);if(this.renderer&&document.pointerLockElement===this.renderer.domElement)document.exitPointerLock();}
 }
 window.AimScene=AimScene;

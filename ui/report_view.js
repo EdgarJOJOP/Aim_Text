@@ -109,7 +109,13 @@ class ReportView {
       c.innerHTML='<div class="empty-state"><div class="empty-icon">🎮</div><p>未启用控制器测试</p></div>';
       return;
     }
-    let h='<div class="info-grid" style="margin-bottom:20px"><div class="info-item"><span class="info-label">响应曲线</span><span class="info-value">'+(ctr.responseCurveType||'—')+'</span></div><div class="info-item"><span class="info-label">摇杆灵敏度比值</span><span class="info-value">'+(ctr.stickRatio!=null&&!isNaN(ctr.stickRatio)?ctr.stickRatio.toFixed(2):'—')+'</span></div><div class="info-item"><span class="info-label">摇杆整数灵敏度</span><span class="info-value">'+(ctr.stickInt!=null&&!isNaN(ctr.stickInt)?ctr.stickInt:'—')+'</span></div><div class="info-item"><span class="info-label">有效斜率</span><span class="info-value">'+(ctr.stickSlope!=null&&!isNaN(ctr.stickSlope)?ctr.stickSlope.toFixed(4):'—')+'</span></div></div>';
+    let h='<div class="info-grid" style="margin-bottom:20px"><div class="info-item"><span class="info-label">响应曲线</span><span class="info-value">'+(ctr.responseCurveType||'—')+'</span></div><div class="info-item"><span class="info-label">摇杆灵敏度比值</span><span class="info-value">'+(ctr.stickRatio!=null&&!isNaN(ctr.stickRatio)?ctr.stickRatio.toFixed(2):'—')+'</span></div><div class="info-item"><span class="info-label">摇杆整数灵敏度</span><span class="info-value">'+(ctr.stickInt!=null&&!isNaN(ctr.stickInt)?ctr.stickInt:'—')+'</span></div><div class="info-item"><span class="info-label">有效斜率</span><span class="info-value">'+(ctr.stickSlope!=null&&!isNaN(ctr.stickSlope)?ctr.stickSlope.toFixed(4):'—')+'</span></div><div class="info-item"><span class="info-label">手柄轮询率 (测得下限)</span><span class="info-value">'+(d.hardware.gamepadPollingRate||'—')+' Hz</span></div></div>';
+    h+='<p style="font-size:0.8rem;color:var(--text-muted);margin-top:-8px">💡 轮询率由高频采样+timestamp 变化计数法测得, 浏览器内无法超出渲染帧限制时显示为帧率量级(受刷新率限制, 真实值可能更高)。</p>';
+    // ★ 全推校准实测数据 (玩家推满转圈测得; 数值经 _esc 转义兜底)
+    if(d.hardware.fullPushOmega!=null){
+      h+='<div class="info-grid" style="margin:12px 0"><div class="info-item"><span class="info-label">全推校准转速 ω_fullpush</span><span class="info-value">'+this._esc(d.hardware.fullPushOmega)+' rad/s</span></div>';
+      h+='<div class="info-item"><span class="info-label">全推峰值推幅</span><span class="info-value">'+this._esc(d.hardware.fullPushPeak!=null?d.hardware.fullPushPeak.toFixed(2):'—')+'</span></div></div>';
+    }
     h+='<div class="card" style="background:var(--bg-primary)"><div class="card-body"><div class="info-grid" style="grid-template-columns:repeat(2,1fr)"><div class="info-item"><span class="info-label">Y轴反转</span><span class="info-value">'+(ctr.invertY?'是':'否')+'</span></div><div class="info-item"><span class="info-label">X轴反转</span><span class="info-value">'+(ctr.invertX?'是':'否')+'</span></div></div></div></div>';
     h+='<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px;margin-top:16px">';
     h+='<div class="card" style="background:var(--bg-primary);margin:0"><div class="card-header">🕹️ 左摇杆</div><div class="card-body"><div class="info-item"><span class="info-label">内死区</span><span class="info-value">'+(ctr.leftStickInnerDeadzone||'—')+'</span></div><div class="info-item"><span class="info-label">外死区</span><span class="info-value">'+(ctr.leftStickOuterDeadzone||'—')+'</span></div></div></div>';
@@ -162,8 +168,56 @@ class ReportView {
       }
     }
     h+='</div></div>';
+    // ★ 推荐灵敏度参数 (严格数学推导)
+    var rec=apx&&apx.recommended;
+    if(rec){
+      h+='<div class="card" style="background:var(--bg-primary);margin-bottom:16px"><div class="card-body"><h4 style="margin:0 0 12px 0">📐 推荐灵敏度参数 (严格推导)</h4>';
+      h+='<div class="info-grid" style="grid-template-columns:repeat(2,1fr)">';
+      h+='<div class="info-item"><span class="info-label">推荐线性 Look Sensitivity</span><span class="info-value">'+(rec.linearLook!=null?rec.linearLook:'—')+'</span></div>';
+      h+='<div class="info-item"><span class="info-label">推荐 ACL Yaw Speed</span><span class="info-value">'+(rec.aclYawSpeed!=null?rec.aclYawSpeed:'—')+'</span></div>';
+      h+='<div class="info-item"><span class="info-label">推荐 ACL Pitch Speed</span><span class="info-value">'+(rec.aclPitchSpeed!=null?rec.aclPitchSpeed:'—')+'</span></div>';
+      h+='<div class="info-item"><span class="info-label">所需转速 ω_req</span><span class="info-value">'+(rec.yawRadPerSec!=null?rec.yawRadPerSec+' rad/s':'—')+'</span></div>';
+      if(rec.capacity!=null) h+='<div class="info-item"><span class="info-label">玩家输出/需求 (capacity)</span><span class="info-value">'+Math.round(rec.capacity*100)+'%</span></div>';
+      if(apx.fov) h+='<div class="info-item"><span class="info-label">你的 Apex FOV</span><span class="info-value">'+apx.fov+'° (物理转速不变)</span></div>';
+      h+='</div></div></div>';
+    }
+    // ★ FOV 等效手感表 (物理转速不变, 各 FOV 保持与 90 相同屏幕速度的转速换算)
+    var fovT=apx&&apx.fovTable;
+    if(fovT&&fovT.length){
+      h+='<div class="card" style="background:var(--bg-primary);margin-bottom:16px"><div class="card-body"><h4 style="margin:0 0 12px 0">🔭 FOV 等效手感换算 (70~110)</h4>';
+      h+='<p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:8px">推荐转速是物理角速度, 与 FOV 无关; 但屏幕手感速度 ∝ tan(FOV/2)。下表为保持与 FOV 90 相同屏幕速度所需的 yawSpeed 等效调整。</p>';
+      h+='<div class="table-wrap"><table><thead><tr><th>FOV</th><th>屏幕速度比</th><th>等效转速系数</th><th>说明</th></tr></thead><tbody>';
+      fovT.forEach(function(fr){
+        var hl=fr.fov===apx.fov?' style="font-weight:700;color:var(--accent)"':'';
+        h+='<tr'+hl+'><td>'+fr.fov+'°</td><td>×'+fr.scale+'</td><td>×'+fr.feelScale+'</td><td style="font-size:0.8rem;color:var(--text-muted)">'+(fr.fov===90?'基准':'')+'</td></tr>';
+      });
+      h+='</tbody></table></div></div></div>';
+    }
+    // ★ PSA 收敛状态卡 (多轮迭代, localStorage 持久化)
+    var conv=apx&&apx.convergence;
+    if(conv){
+      h+='<div class="card" style="background:var(--bg-primary);margin-bottom:16px"><div class="card-body"><h4 style="margin:0 0 12px 0">🔄 PSA 收敛状态</h4>';
+      var cIcon=conv.converged?'✅':(conv.reachedLimit?'⛔':'⏳');
+      var cLabel=conv.converged?'已收敛':(conv.reachedLimit?'已达上限 (第 '+conv.iteration+'/'+conv.maxIterations+' 轮)':'收敛中 (第 '+conv.iteration+'/'+conv.maxIterations+' 轮)');
+      var cColor=conv.converged?'var(--success)':'#d29922';
+      h+='<div class="info-grid" style="grid-template-columns:repeat(2,1fr)">';
+      h+='<div class="info-item"><span class="info-label">状态</span><span class="info-value" style="color:'+cColor+'">'+cIcon+' '+cLabel+'</span></div>';
+      h+='<div class="info-item"><span class="info-label">当前推荐 ACL Yaw</span><span class="info-value">'+conv.yawCurrent+'</span></div>';
+      h+='<div class="info-item"><span class="info-label">下一轮建议 ACL Yaw</span><span class="info-value">'+(conv.converged?'保持 '+conv.yawNext:'→ '+conv.yawNext)+'</span></div>';
+      if(conv.history&&conv.history.length>1){
+        var histTxt=conv.history.map(function(x){return x.yaw;}).join(' → ');
+        h+='<div class="info-item" style="grid-column:1/-1"><span class="info-label">历史推荐迭代</span><span class="info-value">'+histTxt+'</span></div>';
+      }
+      h+='</div>';
+      h+=conv.converged
+        ?'<p style="margin-top:10px;font-size:0.85rem;color:var(--text-muted)">✅ 已收敛: 请在 Apex 中设置推荐参数并再测一轮确认分数稳定。</p>'
+        :(conv.reachedLimit
+          ?'<p style="margin-top:10px;font-size:0.85rem;color:var(--text-muted)">⛔ 已达 '+conv.maxIterations+' 轮上限, 采用当前推荐值('+conv.yawCurrent+')。若仍觉不准, 可清除 localStorage(aimtext_psa_v1) 后重新测试。</p>'
+          :'<p style="margin-top:10px;font-size:0.85rem;color:var(--text-muted)">⏳ 尚未收敛: 请在 Apex 中按「下一轮建议 ACL Yaw」设置后重新测试, 系统将自动更新收敛状态(最多 '+conv.maxIterations+' 轮)。</p>');
+      h+='</div></div>';
+    }
     // 如果适配度低，显示ACL参数
-    if(isFit===false){
+    if(apx&&apx.aclParams){
       var acl=apx&&apx.aclParams;
       var aclCard=document.getElementById('apex-acl-card');
       var aclContent=document.getElementById('apex-acl-content');
@@ -186,7 +240,15 @@ class ReportView {
         ah+='<div class="info-item"><span class="info-label">ADS转向额外上下 (0-250)</span><span class="info-value">'+(acl.adsPitchExtra||'—')+'</span></div>';
         ah+='<div class="info-item"><span class="info-label">ADS转向启动时间 (百分比)</span><span class="info-value">'+(acl.adsRampUpTime||'—')+'</span></div>';
         ah+='<div class="info-item"><span class="info-label">ADS转向启动延迟 (百分比)</span><span class="info-value">'+(acl.adsRampUpDelay||'—')+'</span></div></div>';
-        ah+='<div style="margin-top:16px;padding:12px;background:rgba(210,153,34,0.1);border:1px solid rgba(210,153,34,0.3);border-radius:8px"><p style="margin:0;font-size:0.9rem">💡 <strong>提示：</strong>以上ACL参数基于你的PSA测试数据动态计算，请在Apex设置 → 控制器 → 高级视角控制(ACL)中按以上数值设置，之后可再次测试验证。</p></div>';
+        // ★ 倍镜独立推荐 (Per-Optic): 1x~10x 各倍镜独立 yaw/pitch
+        if(acl.perOptics&&acl.perOptics.length){
+          ah+='<h4 style="margin:16px 0 12px 0">🎯 倍镜独立推荐 (Per-Optic, 1x~10x)</h4><div class="table-wrap"><table><thead><tr><th>倍镜</th><th>左右移动速度</th><th>上下移动速度</th></tr></thead><tbody>';
+          acl.perOptics.forEach(function(o){
+            ah+='<tr><td>'+this._esc(o.scope)+'</td><td>'+this._esc(o.yawSpeed)+'</td><td>'+this._esc(o.pitchSpeed)+'</td></tr>';
+          }, this); // ★ forEach 第二参数传 this, 保证 _esc 绑定(普通函数回调下 this 会丢失)
+          ah+='</tbody></table></div>';
+        }
+        ah+='<div style="margin-top:16px;padding:12px;background:rgba(210,153,34,0.1);border:1px solid rgba(210,153,34,0.3);border-radius:8px"><p style="margin:0;font-size:0.9rem">💡 <strong>提示：</strong>Hipfire(腰射)与 ADS(开镜)为独立推导参数(开镜 = 腰射 × 0.85), 倍镜独立推荐按倍率递减。请在Apex设置 → 控制器 → 高级视角控制(ACL)中按以上数值设置，之后可再次测试验证。</p></div>';
         aclContent.innerHTML=ah;
       }else if(aclContent){
         aclContent.innerHTML='<p style="color:var(--text-muted)">ACL参数加载中...</p>';
@@ -195,6 +257,18 @@ class ReportView {
       var aclCard2=document.getElementById('apex-acl-card');
       if(aclCard2) aclCard2.style.display='none';
     }
+    // ★ 推导过程展示 (公式 + 代入值 + 结果, 可验证)
+    var der=apx&&apx.derivation;
+    if(der&&der.steps&&der.steps.length){
+      h+='<div class="card" style="background:var(--bg-primary);margin-top:16px"><div class="card-body"><h4 style="margin:0 0 12px 0">🧮 推导过程 (公式 + 代入值 + 结果)</h4>';
+      h+='<div class="table-wrap"><table><thead><tr><th>步骤</th><th>公式</th><th>代入值</th><th>结果</th></tr></thead><tbody>';
+      der.steps.forEach(function(st2,i){
+        h+='<tr><td>'+(i+1)+'. '+st2.label+'</td><td style="font-family:var(--font-mono);font-size:0.8rem">'+st2.formula+'</td><td style="font-size:0.8rem;color:var(--text-muted)">'+st2.values+'</td><td style="font-family:var(--font-mono);font-weight:600">'+st2.result+'</td></tr>';
+      });
+      h+='</tbody></table></div>';
+      if(der.verdict) h+='<p style="margin-top:10px;font-size:0.85rem;color:var(--text-muted)">💬 '+der.verdict+'</p>';
+      h+='</div></div>';
+    }
     ac.innerHTML=h;
   }
   renderScores(model) {
@@ -202,6 +276,7 @@ class ReportView {
     this._set('sc-flick',s.flickAccuracy!==null?(s.flickAccuracy*100).toFixed(1)+'%':'—');
     this._set('sc-tracking',s.trackingDeviation!==null?s.trackingDeviation.toFixed(3):'—');
     this._set('sc-reaction',s.reactionTimeMs!==null?s.reactionTimeMs+' ms':'—');
+    this._set('sc-ads-track',s.adsTrackingScore!==null?(s.adsTrackingScore*100).toFixed(1)+'%':'—');
   }
   renderExportPreview(model) {
     const el=document.getElementById('export-preview-code');
@@ -242,6 +317,8 @@ class ReportView {
       options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:'#8b949e'}},title:{display:true,text:'🎯 命中分布图',color:'#8b949e'}},scales:{x:{min:-1,max:1,grid:{color:'#30363d'},ticks:{color:'#8b949e'}},y:{min:-1,max:1,grid:{color:'#30363d'},ticks:{color:'#8b949e'}}}}
     });
   }
+  // ★ HTML 转义兜底(防未来外部字段进入 innerHTML 时的存储型 XSS; 当前数据源全内部生成)
+  _esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
   _set(id,text) { const el=document.getElementById(id); if(el) el.textContent=text; }
 }
 window.ReportView = ReportView;

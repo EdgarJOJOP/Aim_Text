@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>手柄数学验证</title>
+<style>body{font-family:monospace;background:#fff;padding:20px;max-width:900px;margin:0 auto}
+h1{color:#333;border-bottom:2px solid #333}
+pre{background:#f5f5f5;border:1px solid #ddd;padding:12px;border-radius:6px;min-height:200px;font-size:13px;white-space:pre-wrap}
+button{padding:8px 20px;cursor:pointer;margin:4px;font-size:14px}
+.pass{color:#1a7f37;font-weight:bold}.fail{color:#cf222e;font-weight:bold}
+.section{margin-top:18px;font-weight:bold;border-left:4px solid #0969da;padding-left:8px}
+</style>
+</head>
+<body>
+<h1>🧪 手柄灵敏度数学验证</h1>
+<p>验证: 轮询率变化计数算法 / 接触角半径判据 / Apex 严格推导公式 / PSA 收敛模拟</p>
+<button onclick="run()">▶ 运行验证</button>
+<pre id="out">等待...</pre>
+
+<script src="../core/sensitivity/parameter_model.js"></script>
+<script>
+var out=document.getElementById('out');
+function log(m){out.textContent+=m+'\n';}
+function clearLog(){out.textContent='';}
+var passed=0,total=0;
+function check(name,cond,detail){
+  total++;
+  if(cond){passed++;log('  ✅ '+name+(detail?' ('+detail+')':''));}
+  else{log('  ❌ '+name+(detail?' ('+detail+')':''));}
+}
+function approx(a,b,eps){eps=eps||0.01;return Math.abs(a-b)<=eps;}
+
+function run(){
+  clearLog();
+  log('=== 手柄数学验证 ===\n');
+
+  // ═══ A. 标定常量 ═══
+  log('【A】标定常量');
+  var m=new ParameterModel();
+  check('ACL_RAD_PER_UNIT ≈ 0.04333', approx(m.aclRadPerUnit, 6.5/150, 0.0001), m.aclRadPerUnit.toFixed(4));
+  check('F_scene2game = 2.2', m.calibration.sceneToGameScale===2.2);
+  check('minGameOmega = 6.0', m.calibration.minGameOmega===6.0);
+  check('safeMargin = 1.25', m.calibration.safeMargin===1.25);
+
+  // ═══ B. Apex 严格推导 ═══
+  log('\n【B】Apex 严格推导 (computeApexRecommendation)');
+  var rec=m.computeApexRecommendation({
+    omegaTarget:0.5, omegaPlayer:0.8, peakStick:0.4,
+    trackingScore:0.75, flickAccuracy:0.8, reactionTimeMs:250, pollingRate:250
+  });
+  log('  输入: ω_target=0.5, ω_player=0.8, peak=0.4, track=0.75, poll=250');
+  log('  → ω_apex='+rec.recommended.omegaApex+' rad/s, ω_req='+rec.recommended.yawRadPerSec+' rad/s');
+  check('ω_apex = max(0.5×1.8, 6.0) = 6.0', approx(rec.recommended.omegaApex, 6.0, 0.001), rec.recommended.omegaApex);
+  check('ω_req = 6.0 × 1.25 = 7.5', approx(rec.recommended.yawRadPerSec, 7.5, 0.001), rec.recommended.yawRadPerSec);
+  check('ACL yaw = round(7.5/0.04333) = 173', rec.recommended.aclYawSpeed===173, rec.recommended.aclYawSpeed);
+  check('线性 Look = 1+(7.5−5)×9/4 = 6.6', rec.recommended.linearLook===6.6, rec.recommended.linearLook);
+  check('pitch = 173×(0.70+0.15×min(1,0.75/0.8)) = 145', rec.aclParams.pitchSpeed===145, rec.aclParams.pitchSpeed);
+  check('yawExtra = 120 (extraRatio=0.69, 5 步长取整)', rec.aclParams.yawExtra===120, rec.aclParams.yawExtra);
+  check('curve = 5 (track>0.6)', rec.aclParams.responseCurve===5, rec.aclParams.responseCurve);
+  check('deadzone = 8% (4+(1−0.4)×6)', rec.aclParams.rightDeadzone==='8%', rec.aclParams.rightDeadzone);
+  check('outer = 26% (15+0.75×15)', rec.aclParams.outerThreshold==='26%', rec.aclParams.outerThreshold);
+  check('ADS yaw = 147 (adsRatio=0.85, 开镜 = 腰射×0.85 独立推导)', rec.aclParams.adsYawSpeed===147, rec.aclParams.adsYawSpeed);
+  check('ADS pitch = 123 (round(145×0.85), 独立于 Hipfire 145)', rec.aclParams.adsPitchSpeed===123, rec.aclParams.adsPitchSpeed);
+  check('ADS yawExtra = 100 (round(round(120×0.85/5)×5), 独立于 Hipfire 120)', rec.aclParams.adsYawExtra===100, rec.aclParams.adsYawExtra);
+  check('ADS pitchExtra = 70 (round(round(85×0.85/5)×5))', rec.aclParams.adsPitchExtra===70, rec.aclParams.adsPitchExtra);
+  check('ADS 与 Hipfire 严格不同 (yaw 147≠173, pitch 123≠145, extra 100≠120)', rec.aclParams.adsYawSpeed!==rec.aclParams.yawSpeed && rec.aclParams.adsPitchSpeed!==rec.aclParams.pitchSpeed && rec.aclParams.adsYawExtra!==rec.aclParams.yawExtra);
+  check('capacity = (0.8/0.4)/6.0 = 0.333 (推幅归一化, 不足但已修正低推幅误判)', approx(rec.recommended.capacity, 0.3333, 0.01), rec.recommended.capacity);
+  check('推导步骤数 = 11 (含新增倍镜独立推荐步骤)', rec.derivation.steps.length===11, rec.derivation.steps.length);
+  check('推导含公式/代入值/结果', !!(rec.derivation.steps[0].formula && rec.derivation.steps[0].values && rec.derivation.steps[0].result));
+
+  // 边界: 极低轮询率 → 曲线补偿 + 轮询率因子下限
+  var recLow=m.computeApexRecommendation({
+    omegaTarget:0.5, omegaPlayer:1.0, peakStick:0.5, trackingScore:0.5, flickAccuracy:0.7, reactionTimeMs:300, pollingRate:60
+  });
+  check('低轮询率(60Hz) curve 提升', recLow.aclParams.responseCurve>=10, 'curve='+recLow.aclParams.responseCurve);
+  check('低轮询率 yaw ≥ 40 边界', recLow.aclParams.yawSpeed>=40, recLow.aclParams.yawSpeed);
+
+  // ═══ C. 轮询率变化计数算法 ═══
+  log('\n【C】轮询率变化计数算法 (模拟)');
+  // 模拟 250Hz 硬件: timestamp 每 4ms 变化一次, 2ms 采样, 500ms 窗口
+  var ts=0,count=0,lastVal=0,winStart=0,ewma=0;
+  function sampleOnce(now){
+    // 硬件在 4ms 周期更新 timestamp
+    var hwTick=Math.floor(now/4);
+    if(hwTick!==lastVal){count++;lastVal=hwTick;}
+    if(winStart===0)winStart=now;
+    var el=now-winStart;
+    if(el>=400){
+      if(el<=2000){
+        var rate=count/el*1000;
+        if(!ewma)ewma=rate;else ewma=ewma*0.85+rate*0.15;
+      }
+      count=0;winStart=now;
+    }
+  }
+  for(var t=0;t<2000;t+=2)sampleOnce(t); // 1秒 2ms 采样
+  check('250Hz 硬件 → 测得 ≈250Hz (±10%)', approx(ewma,250,25), Math.round(ewma)+'Hz');
+  // 模拟 60Hz 硬件(受 vsync 限制): timestamp 每 16.7ms 变化
+  var ts2=0,count2=0,lastVal2=0,winStart2=0,ewma2=0;
+  function sampleOnce2(now){
+    var hwTick=Math.floor(now/16.7);
+    if(hwTick!==lastVal2){count2++;lastVal2=hwTick;}
+    if(winStart2===0)winStart2=now;
+    var el=now-winStart2;
+    if(el>=400){
+      if(el<=2000){
+        var rate=count2/el*1000;
+        if(!ewma2)ewma2=rate;else ewma2=ewma2*0.85+rate*0.15;
+      }
+      count2=0;winStart2=now;
+    }
+  }
+  for(var t2=0;t2<2000;t2+=2)sampleOnce2(t2);
+  check('60Hz 受限 → 测得 ≈60Hz 且应标注 vsync 限制', approx(ewma2,60,10), Math.round(ewma2)+'Hz');
+
+  // ═══ D. 接触角半径判据 ═══
+  log('\n【D】接触角半径判据 (getAngularRadius)');
+  var angularR=Math.atan2(0.3,5);
+  check('θ_r = atan2(0.3, 5) = '+angularR.toFixed(4)+' rad', angularR>0.05&&angularR<0.07, angularR.toFixed(4));
+  // 判定逻辑: deviation ≤ θ_r 即接触
+  check('dev=0.05 ≤ θ_r → 接触', 0.05<=angularR);
+  check('dev=0.10 > θ_r → 未接触', 0.10>angularR);
+
+  // ═══ E. PSA 收敛模拟 ═══
+  log('\n【E】PSA 收敛模拟 (yaw_{n+1} = yaw_n × clamp(1/capacity, 0.75, 1.5))');
+  // 模拟: 第1轮 capacity=0.5(输出不足) → 第2轮 yaw 上调至 2.0x → 若 capacity 变为 1.0 → 收敛
+  var yaw=100, its=[];
+  function update(yaw,cap){
+    var factor=Math.max(0.75,Math.min(1.5,1/cap));
+    var next=Math.max(40,Math.min(250,Math.round(yaw*factor)));
+    its.push(yaw);
+    return next;
+  }
+  var y2=update(yaw,0.5); // capacity 0.5 → ×2 → 但 clamp 1.5 → ×1.5
+  check('capacity=0.5 → ×clamp(2,0.75,1.5)=×1.5 → yaw=150', y2===150, y2);
+  var y3=update(y2,1.0); // capacity=1.0 → ×1 → 150
+  check('capacity=1.0 → ×1 → yaw=150 (稳定)', y3===150, y3);
+  check('两轮变化 0% < 5% → 收敛判据成立', Math.abs(y3-y2)/y2<0.05);
+  // clamp 边界
+  var yHigh=update(240,0.9); // 1/0.9=1.11 → 240*1.11=266 → clamp 250
+  check('yaw clamp 上限 250', yHigh===250, yHigh);
+  var yLow=update(50,1.5); // 1/1.5=0.667 → clamp 0.75 → 50*0.75=37.5 → clamp 40
+  check('yaw clamp 下限 40', yLow===40, yLow);
+
+  log('\n=== 结果: '+passed+'/'+total+' 通过 ===');
+}
+</script>
+</body>
+</html>

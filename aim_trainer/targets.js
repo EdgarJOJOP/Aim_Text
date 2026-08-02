@@ -4,7 +4,7 @@
  */
 
 class AimTarget {
-  constructor(type, position, size, lifeTime) {
+  constructor(type, position, size, lifeTime, speedLevel) {
     this.type = type;
     this.spawnTime = performance.now();
     this.lifeTime = lifeTime || 0;
@@ -34,9 +34,15 @@ class AimTarget {
     this.ring = new THREE.Mesh(rGeo, rMat);
     this.ring.position.copy(position);
 
-    // 移动参数
+    // 移动参数 —— 多档目标速度 + ts(方向急变)模拟
     if (type === 'moving') {
-      this.moveSpeed = 1.5 + Math.random() * 2.0;
+      // 速度档: 0=慢 1.5 / 1=中 2.5 / 2=快 4.0 / 3=ts 模拟 5.5 u/s 且 2~4Hz 横向急变
+      const speeds = [1.5, 2.5, 4.0, 5.5];
+      const lv = Math.max(0, Math.min(3, speedLevel || 0));
+      this.speedLevel = lv;
+      this.moveSpeed = speeds[lv];
+      this.tsJitter = lv >= 3;   // ts 模拟: 高频方向急变(tap-strafe)
+      this.tsTimer = 0;
       this.moveDir.set(
         Math.random() > 0.5 ? 1 : -1,
         (Math.random() > 0.5 ? 0.5 : -0.5) * 0.5,
@@ -54,6 +60,16 @@ class AimTarget {
 
     if (this.type === 'moving' && !this.hit) {
       const p = this.mesh.position;
+      // ★ ts 模拟: 2~4Hz 高频横向急变(tap-strafe 方向翻转), 快速档(level 3)启用
+      if (this.tsJitter) {
+        this.tsTimer += dt;
+        if (this.tsTimer >= 0.25 + Math.random() * 0.25) {
+          this.tsTimer = 0;
+          this.moveDir.x *= -1;
+          this.moveDir.y = (Math.random() > 0.5 ? 0.5 : -0.5) * 0.5;
+          this.moveDir.normalize();
+        }
+      }
       p.x += this.moveDir.x * this.moveSpeed * dt;
       p.y += this.moveDir.y * this.moveSpeed * dt;
       if (p.x > this.bounds.maxX) { p.x = this.bounds.maxX; this.moveDir.x *= -1; }
@@ -93,6 +109,15 @@ class AimTarget {
 
   getPos() { return this.mesh.position; }
   getAge() { return (performance.now() - this.spawnTime) / 1000; }
+  /**
+   * ★ 目标角半径 θ_r = atan2(size, distance)
+   * 准心射线与目标方向的夹角 ≤ θ_r 即视为「准心中心接触目标」,
+   * 作为跟枪/拉枪测试成绩计算的起始判据。
+   */
+  getAngularRadius(cameraPosition) {
+    var dist = this.mesh.position.distanceTo(cameraPosition);
+    return dist > 0.001 ? Math.atan2(this.size, dist) : Math.PI / 2;
+  }
 
   removeFrom(scene) {
     scene.remove(this.mesh);

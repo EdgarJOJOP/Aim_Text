@@ -4,8 +4,8 @@ h1{color:#333;border-bottom:2px solid #333}pre{background:#f5f5f5;border:1px sol
 button{padding:8px 20px;cursor:pointer;margin:4px;font-size:14px}
 .pass{color:#1a7f37;font-weight:bold}.fail{color:#cf222e;font-weight:bold}
 </style></head><body>
-<h1>🧪 跟枪计时器验证</h1>
-<p>验证 trackingElapsed 递增 + Clock 重置 + 轮次推进</p>
+<h1>🧪 跟枪计时器验证 (v2 接触判定)</h1>
+<p>验证: 准心接触目标(角偏差≤目标角半径)后才开始采样与计时, 接触前不计时, 未接敌超时推进</p>
 <button onclick="run()">▶ 运行验证</button>
 <pre id="out">等待...</pre>
 <script>
@@ -13,16 +13,8 @@ var out=document.getElementById('out');
 function log(m){out.textContent+=m+'\n';}
 function clearLog(){out.textContent='';}
 
-function simulateScene(){
-  // 模拟 AimScene 的 tracking 变量
-  var clock={lastTime:0};
-  clock.getDelta=function(){
-    var now=performance.now();
-    var dt=this.lastTime?(now-this.lastTime)/1000:0.016;
-    this.lastTime=now;
-    return Math.min(dt,0.05); // cap like THREE.Clock
-  };
-  
+function simulateScene(opts){
+  opts=opts||{};
   return {
     running:true,
     mode:'tracking',
@@ -31,115 +23,114 @@ function simulateScene(){
     maxRounds:10,
     trackingElapsed:0,
     trackingDuration:5,
-    clock:clock,
+    trackingEngaged:false,
+    trackingTransferMs:null,
+    engagedRounds:0,
+    unreachedRounds:0,
+    targetSpawnTime:performance.now(),
+    targetTimeout:15,
+    angularRadius:(opts.angularRadius!==undefined)?opts.angularRadius:0.1,
+    deviation:(opts.deviation!==undefined)?opts.deviation:0.5,
     completed:false,
-    
-    advanceTracking:function(){
+
+    // ★ 接触判定: 准心-目标夹角 deviation ≤ 目标角半径 angularRadius
+    contact:function(){
+      if(this.trackingEngaged)return;
+      if(this.deviation<=this.angularRadius){
+        this.trackingEngaged=true;
+        this.trackingTransferMs=performance.now()-this.targetSpawnTime;
+      }
+    },
+
+    advanceTracking:function(engaged){
       if(this.activeTarget)this.activeTarget=null;
-      this.round++;this.trackingElapsed=0;
+      if(engaged)this.engagedRounds++;else this.unreachedRounds++;
+      this.round++;this.trackingElapsed=0;this.trackingEngaged=false;this.trackingTransferMs=null;
       if(this.round>this.maxRounds)this.completed=true;
       else this.activeTarget={hit:false,type:'moving'};
     },
-    
+
     animate:function(manualDt){
       if(!this.running||this.completed)return;
-      var dt=manualDt||this.clock.getDelta();
-      if(this.mode==='tracking'&&this.activeTarget){
-        this.trackingElapsed+=dt;
-        if(this.trackingElapsed>=this.trackingDuration)this.advanceTracking();
+      var dt=manualDt;
+      if(this.mode==='tracking'&&this.activeTarget&&!this.activeTarget.hit){
+        this.contact();
+        if(this.trackingEngaged)this.trackingElapsed+=dt;
+        if(this.trackingElapsed>=this.trackingDuration)this.advanceTracking(true);
       }
-    },
-    
-    resetClock:function(){this.clock.lastTime=0;}
+      // 未接敌超时兜底 (对应 scene.js _animate 的 targetTimeout 分支)
+      var age=(performance.now()-this.targetSpawnTime)/1000;
+      if(this.activeTarget&&!this.activeTarget.hit&&age>this.targetTimeout&&!this.trackingEngaged){
+        this.advanceTracking(false);
+      }
+    }
   };
 }
 
 function run(){
   clearLog();
-  log('=== 跟枪计时器验证 ===\n');
+  log('=== 跟枪计时器验证 v2 (接触判定) ===\n');
   var passed=0,total=0;
-  
-  // Test 1: 5秒后推进一轮
-  total++;
-  log('测试1: trackingElapsed 从0开始, 5秒后推进一轮');
-  var sc=simulateScene();
-  var frames=0;
-  while(!sc.completed&&frames<1000){
-    sc.animate();
-    frames++;
-    if(frames%100===0&&sc.round>0)break;
-  }
-  if(sc.round===1&&sc.trackingElapsed<0.1){
-    log('  ✅ 第1轮完成. round='+sc.round+' trackingElapsed='+sc.trackingElapsed.toFixed(3));
-    passed++;
-  }else{
-    log('  ❌ round='+sc.round+' elapsed='+sc.trackingElapsed.toFixed(3));
-  }
-  
-  // Test 2: 完整10轮
-  total++;
-  log('\n测试2: 完整10轮跟枪');
-  var sc2=simulateScene();
-  var totalFrames=0;
-  for(var r=0;r<10;r++){
-    var f=0;
-    while(sc2.trackingElapsed<sc2.trackingDuration){sc2.animate();f++;}
-    totalFrames+=f;
-  }
-  if(sc2.round===10){
-    log('  ✅ 10轮全部完成. 总帧数:'+totalFrames);
-    passed++;
-  }else{
-    log('  ❌ 只完成 '+sc2.round+'/10 轮');
-  }
-  
-  // Test 3: Clock 重置修复
-  total++;
-  log('\n测试3: Clock 重置后 dt 正常');
-  var sc3=simulateScene();
-  sc3.clock.lastTime=performance.now()-2000; // 模拟2秒间隙
-  var firstDt=sc3.clock.getDelta();
-  log('  不重置Clock: 第一个dt='+firstDt.toFixed(3)+'s (应≈0.016, 但可能很大)');
-  sc3.resetClock();
-  var afterReset=sc3.clock.getDelta();
-  log('  重置Clock后: dt='+afterReset.toFixed(3)+'s');
-  if(afterReset<0.03){
-    log('  ✅ Clock 重置有效');
-    passed++;
-  }else{
-    log('  ❌ 重置后 dt 仍然过大');
-  }
-  
-  // Test 4: 按住鼠标(持续mousemove)不干扰计时
-  total++;
-  log('\n测试4: mousemove 事件不干扰计时器');
-  var sc4=simulateScene();
-  var elapsedBefore=sc4.trackingElapsed;
-  for(var i=0;i<60;i++){sc4.animate();} // 模拟1秒
-  var elapsedAfter=sc4.trackingElapsed;
-  if(elapsedAfter>0.5&&elapsedAfter<2.0){
-    log('  ✅ mousemove后计时器正常: '+elapsedAfter.toFixed(2)+'s');
-    passed++;
-  }else{
-    log('  ❌ 计时异常: '+elapsedAfter.toFixed(2)+'s');
-  }
-  
-  // Test 5: 射击(miss)不重置计时器
-  total++;
-  log('\n测试5: 射击(miss)后计时器继续');
-  var sc5=simulateScene();
-  for(var j=0;j<150;j++)sc5.animate(); // 2.5秒
-  var midElapsed=sc5.trackingElapsed;
-  sc5.running=true; // mousedown 不改变 running
-  for(var k=0;k<150;k++)sc5.animate(); // 再2.5秒
-  var finalElapsed=sc5.trackingElapsed;
-  if(finalElapsed>4.0&&midElapsed>1.0){
-    log('  ✅ 射击miss后计时器从 '+midElapsed.toFixed(2)+'s 到 '+finalElapsed.toFixed(2)+'s');
-    passed++;
-  }else{
-    log('  ❌ mid='+midElapsed.toFixed(2)+' final='+finalElapsed.toFixed(2));
-  }
-  
+  var check=function(name,cond,detail){
+    total++;
+    if(cond){passed++;log('  ✅ '+name+(detail?' ('+detail+')':''));}
+    else{log('  ❌ '+name+(detail?' ('+detail+')':''));}
+  };
+
+  // 测试1: 未接触(偏差>角半径) → 不采样不计时, 轮次不推进
+  total++;log('\n测试1: 未接触目标时 trackingElapsed 保持 0');
+  var sc=simulateScene({deviation:0.5,angularRadius:0.1});
+  for(var i=0;i<500;i++)sc.animate(0.01); // 模拟5秒
+  check('未接触5秒 elapsed=0', sc.trackingElapsed===0 && sc.round===0,
+    'elapsed='+sc.trackingElapsed.toFixed(3)+' round='+sc.round);
+
+  // 测试2: 接触后开始计时, 5秒后推进一轮且计入 engagedRounds
+  total++;log('\n测试2: 接触后 trackingElapsed 增长并在 duration 后推进');
+  var sc2=simulateScene({deviation:0.05,angularRadius:0.1});
+  var transferAtContact=null;
+  for(var j=0;j<500;j++){sc2.animate(0.01);if(sc2.trackingTransferMs!==null&&transferAtContact===null)transferAtContact=sc2.trackingTransferMs;}
+  check('接触后5秒推进1轮', sc2.round===1 && sc2.engagedRounds===1,
+    'round='+sc2.round+' engaged='+sc2.engagedRounds);
+  check('首次接触记录转移时间', transferAtContact!==null && transferAtContact>=0,
+    'transferMs='+transferAtContact);
+
+  // 测试3: 先未接触2秒(不计时), 再接触1秒(计时≈1s)
+  total++;log('\n测试3: 先未接触后接触, 仅接触后计时');
+  var sc3=simulateScene({deviation:0.5,angularRadius:0.1});
+  for(var k=0;k<200;k++)sc3.animate(0.01); // 2秒未接触
+  var before=sc3.trackingElapsed;
+  sc3.deviation=0.05;
+  for(var m=0;m<100;m++)sc3.animate(0.01); // 1秒接触后
+  check('接触前 elapsed=0, 接触后 elapsed≈1s',
+    before===0 && sc3.trackingElapsed>0.9 && sc3.trackingElapsed<1.5,
+    'before='+before.toFixed(3)+' after='+sc3.trackingElapsed.toFixed(3));
+
+  // 测试4: 整轮未接敌 → 超时推进并计入 unreachedRounds
+  total++;log('\n测试4: 未接敌超时(trackTimeout)强制推进');
+  var sc4=simulateScene({deviation:0.5,angularRadius:0.1});
+  sc4.targetSpawnTime=performance.now()-16000; // 已超时
+  sc4.animate(0.01);
+  check('未接敌轮次被推进且计入 unreached', sc4.round===1 && sc4.unreachedRounds===1 && sc4.engagedRounds===0,
+    'round='+sc4.round+' unreached='+sc4.unreachedRounds+' engaged='+sc4.engagedRounds);
+
+  // 测试5: 接触后脱靶仍继续采样(engaged 一旦为 true 不再复位)
+  total++;log('\n测试5: 接触后即使偏差变大仍继续计时(不虚高)');
+  var sc5=simulateScene({deviation:0.05,angularRadius:0.1});
+  sc5.animate(0.01);
+  sc5.deviation=0.9; // 脱靶
+  for(var n=0;n<100;n++)sc5.animate(0.01); // 1秒
+  check('脱靶后仍计时', sc5.trackingElapsed>0.9 && sc5.trackingElapsed<1.5,
+    'elapsed='+sc5.trackingElapsed.toFixed(3));
+
+  // 测试6: 完整10轮(全部接触)全部计入 engagedRounds
+  total++;log('\n测试6: 完整10轮全接触');
+  var sc6=simulateScene({deviation:0.05,angularRadius:0.1});
+  var guard=0;
+  while(!sc6.completed&&guard<10000){sc6.animate(0.01);guard++;}
+  check('10轮完成 engaged=10 unreached=0',
+    sc6.round===10 && sc6.engagedRounds===10 && sc6.unreachedRounds===0,
+    'round='+sc6.round+' engaged='+sc6.engagedRounds+' unreached='+sc6.unreachedRounds);
+
   log('\n=== 结果: '+passed+'/'+total+' 通过 ===');
 }
 </script></body></html>

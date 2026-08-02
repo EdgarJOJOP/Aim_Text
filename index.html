@@ -46,7 +46,28 @@
           </div>
         </div>
       </div>
-      <div class="card"><div class="card-header"><span>🔄</span><span>手柄操作设置</span></div><div class="card-body"><label class="field-label">方向反转：</label><div style="display:flex;gap:20px;flex-wrap:wrap"><label style="display:flex;align-items:center;gap:6px;cursor:pointer;padding:6px 0"><input type="checkbox" id="invert-x"> <span>水平反转 (X轴)</span></label><label style="display:flex;align-items:center;gap:6px;cursor:pointer;padding:6px 0"><input type="checkbox" id="invert-y"> <span>垂直反转 (Y轴)</span></label></div><label class="field-label" style="margin-top:12px">操作手：</label><div class="radio-group"><label class="radio-item"><input type="radio" name="hand-mode" value="right" checked><span class="radio-label">右手（默认）</span><span class="radio-desc">右摇杆瞄准 · 左摇杆移动</span></label><label class="radio-item"><input type="radio" name="hand-mode" value="left"><span class="radio-label">左手（左撇子）</span><span class="radio-desc">左摇杆瞄准 · 右摇杆移动</span></label></div></div></div>      <button id="btn-start-test" class="btn btn-primary btn-large">🎯 开始灵敏度测试 (A)</button>
+      <div class="card"><div class="card-header"><span>🔄</span><span>手柄操作设置</span></div><div class="card-body"><label class="field-label">方向反转：</label><div style="display:flex;gap:20px;flex-wrap:wrap"><label style="display:flex;align-items:center;gap:6px;cursor:pointer;padding:6px 0"><input type="checkbox" id="invert-x"> <span>水平反转 (X轴)</span></label><label style="display:flex;align-items:center;gap:6px;cursor:pointer;padding:6px 0"><input type="checkbox" id="invert-y"> <span>垂直反转 (Y轴)</span></label></div><label class="field-label" style="margin-top:12px">操作手：</label><div class="radio-group"><label class="radio-item"><input type="radio" name="hand-mode" value="right" checked><span class="radio-label">右手（默认）</span><span class="radio-desc">右摇杆瞄准 · 左摇杆移动</span></label><label class="radio-item"><input type="radio" name="hand-mode" value="left"><span class="radio-label">左手（左撇子）</span><span class="radio-desc">左摇杆瞄准 · 右摇杆移动</span></label></div></div></div>
+      <div class="card"><div class="card-header"><span>🔭</span><span>FOV 设置 (Apex)</span></div><div class="card-body">
+        <label class="field-label" for="fov-input">你的 Apex 水平 FOV 是多少？</label>
+        <div class="input-group">
+          <input type="number" id="fov-input" class="input" value="90" min="70" max="110" step="5">
+          <span class="input-suffix">°</span>
+        </div>
+        <p class="field-hint">📌 Apex 设置 → 视频 → 视野 (FOV)。物理转速不变，FOV 仅影响等效手感换算表</p>
+        <label class="field-label" style="margin-top:12px">当前 Apex Look Sensitivity（可选，用于场景校准）：</label>
+        <div class="input-group">
+          <input type="number" id="current-sens" class="input" value="4" min="1" max="10" step="1">
+          <span class="input-suffix">1-10</span>
+        </div>
+        <p class="field-hint">📌 Apex 设置 → 控制器 → Look Sensitivity。测试场景灵敏度将按此匹配，使摇杆推幅行为与游戏一致</p>
+        <label class="field-label" style="margin-top:12px">手柄真实轮询率（可选，已知时填写）：</label>
+        <div class="input-group">
+          <input type="number" id="polling-rate-input" class="input" placeholder="如 250" min="1" max="1000" step="1">
+          <span class="input-suffix">Hz</span>
+        </div>
+        <p class="field-hint">📌 浏览器无法精确测到高于刷新率(如 165Hz)的手柄轮询率。若你已用其它网站/工具测得真实轮询率(如 250Hz)，在此填写，推荐参数将按真实值计算(不再被误测折减)</p>
+      </div></div>
+      <button id="btn-start-test" class="btn btn-primary btn-large">🎯 开始灵敏度测试 (A)</button>
     </div>
   </div>
 
@@ -136,6 +157,7 @@
                 <div class="score-card"><h4>🎯 拉枪测试</h4><div class="score-value" id="sc-flick">—</div><div class="score-label">准确率</div></div>
                 <div class="score-card"><h4>🎯 跟枪测试</h4><div class="score-value" id="sc-tracking">—</div><div class="score-label">追踪偏差</div></div>
                 <div class="score-card"><h4>⚡ 反应测试</h4><div class="score-value" id="sc-reaction">—</div><div class="score-label">平均反应时间 (ms)</div></div>
+                <div class="score-card"><h4>🔭 开镜跟枪</h4><div class="score-value" id="sc-ads-track">—</div><div class="score-label">开镜跟枪得分</div></div>
               </div>
               <div class="chart-placeholder" id="hitmap-chart"><canvas id="hitmap-canvas"></canvas></div>
             </div>

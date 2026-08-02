@@ -19,12 +19,24 @@ class MainPanel {
       const app = this.app;
       app.model.setDpi(dpi);
       app.model.setControllerType(ctrl);
-      window.__GAMEPAD_INVERT_X__=document.getElementById('invert-x')?document.getElementById('invert-x').checked:false;window.__GAMEPAD_INVERT_Y__=document.getElementById('invert-y')?document.getElementById('invert-y').checked:false;var hm=document.querySelector('input[name="hand-mode"]:checked');window.__GAMEPAD_LEFT_HANDED__=hm&&hm.value==='left';app.testControls = new TestControls(app);
+      app.model.setFov(this._getFov());
+      window.__GAMEPAD_INVERT_X__=document.getElementById('invert-x')?document.getElementById('invert-x').checked:false;window.__GAMEPAD_INVERT_Y__=document.getElementById('invert-y')?document.getElementById('invert-y').checked:false;var hm=document.querySelector('input[name="hand-mode"]:checked');window.__GAMEPAD_LEFT_HANDED__=hm&&hm.value==='left';
+      var cs=document.getElementById('current-sens');
+      var csV=cs?(parseInt(cs.value,10)||4):4;
+      window.__GAMEPAD_CURRENT_SENS__=Math.max(1,Math.min(10,csV));
+      // ★ 手柄真实轮询率(可选): 玩家已知时填写, 覆盖浏览器测得下限值(浏览器受帧率限制无法精确测量)
+      var pr=document.getElementById('polling-rate-input');
+      var prV=pr?parseInt(pr.value,10):0;
+      var prOk=isFinite(prV)&&prV>=1&&prV<=1000;
+      window.__GAMEPAD_POLLING_RATE__=prOk?prV:0;
+      if(pr&&pr.value&&!prOk)this.showToast('⚠️ 轮询率需在 1~1000 Hz 之间', 'error');
+      app.testControls = new TestControls(app);
       app.testControls.init('test-controls-container');
       MainPanel.showPage('page-test');
       } catch(e) { console.error('[MainPanel] btn error:', e); }    });
   }
   _getDpi() { const i = document.getElementById('dpi-input'); return i ? parseInt(i.value) : 400; }
+  _getFov() { const i = document.getElementById('fov-input'); return i ? parseInt(i.value) : 90; }
   _getControllerType() { const s = document.querySelector('input[name="controller-type"]:checked'); return s ? s.value : 'none'; }
   _bindReportNav() {
     const btn = document.getElementById('btn-back-setup');
