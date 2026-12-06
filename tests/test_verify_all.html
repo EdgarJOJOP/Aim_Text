@@ -118,12 +118,17 @@ function run(){
   var th5=Math.atan2(0.3,5);
   check('θ_r(0.3m@5m) = atan2(0.3,5) ≈ 0.0599', approx(th5,0.0599,0.001), th5.toFixed(4)+' rad');
   // B2 角半径递减矩阵
-  var sizes=[0.2,0.3,0.4], dists=[3,5,7], mono=true, prev=Infinity;
-  sizes.forEach(function(s){dists.forEach(function(d){
-    var th=Math.atan2(s,d);
-    if(th>prev)mono=false;
-    prev=th;
-  });});
+  // ★ 修正: 原实现按 sizes 外层、dists 内层遍历, 换 size 时 θ 会跳大, 必然误报"非单调";
+  //   正确断言是「同一 size 下, 距离越大 θ_r 越小」
+  var sizes=[0.2,0.3,0.4], dists=[3,5,7], mono=true;
+  sizes.forEach(function(s){
+    var prev=Infinity;
+    dists.forEach(function(d){
+      var th=Math.atan2(s,d);
+      if(th>prev)mono=false;
+      prev=th;
+    });
+  });
   check('角半径矩阵: 距离越远 θ_r 越小(单调)', mono);
   check('角半径: 同距离大目标 θ_r 更大', Math.atan2(0.4,5)>Math.atan2(0.2,5));
   // B3 接触边界

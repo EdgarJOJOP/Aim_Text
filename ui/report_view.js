@@ -46,15 +46,39 @@ class ReportView {
     this._set('ov-date',d.meta.testDate?new Date(d.meta.testDate).toLocaleString('zh-CN'):'—');
     this._set('ov-device',ui.controllerType!=='none'?'手柄':'鼠标');
     this._set('ov-dpi',ui.controllerType!=='none'?'—':ui.dpi+' DPI');
-    this._set('ov-polling',ui.controllerType!=='none'?(hw.gamepadPollingRate||'—')+' Hz':(hw.mousePollingRate||'—')+' Hz');
+    this._set('ov-polling', this._pollingText(hw, ui.controllerType !== 'none'));
     const cm={'none':'未使用','xbox':'Xbox','playstation':'PS','third-party':'第三方','unsure':'未识别'};
     this._set('ov-controller',cm[ui.controllerType]||'—');
+  }
+  /**
+   * ★ 轮询率显示: 带来源与限制标记, 不再只给一个裸数字
+   *   manual / measured-limited(≥ + 分辨率不足) / measured / fallback(旧法兜底) / none(未测到)
+   *   8K 鼠标在时间戳分辨率 0.1ms 的浏览器里测不出精确值, 这里直接提示"手动填写"。
+   */
+  _pollingText(hw, isCtrl){
+    var hz = isCtrl ? hw.gamepadPollingRate : hw.mousePollingRate;
+    var src = isCtrl ? hw.gamepadPollingSource : hw.mousePollingSource;
+    var meta = isCtrl ? hw.gamepadPollingMeta : hw.mousePollingMeta;
+    var limited = !!(meta && meta.limited);
+    var lb = meta && meta.lowerBoundHz;
+    if(src==='manual') return (hz!=null?hz+' Hz':'—')+'（手动输入）';
+    if(limited){
+      var q = meta && meta.quantumMs;
+      var lower = lb ? ('≥'+lb+' Hz') : (hz?('≥'+hz+' Hz'):'无法分辨');
+      var why = (q && q>=0.05) ? ('时间戳分辨率 '+q+'ms，8K 请手动填写') : '受采样上限，真实可能更高';
+      return lower + '（' + why + '）';
+    }
+    if(hz==null||hz===0) return '未测到' + (isCtrl?' (可手动填写)':' (8K 等可手动填写)');
+    var tag = src==='fallback' ? '兜底估计' : src==='measured' ? '实测' : '';
+    var rel = meta && meta.reliability;
+    if(rel==='low') tag = tag ? tag+' · 样本少' : '样本少';
+    return tag ? hz+' Hz（'+tag+'）' : hz+' Hz';
   }
   renderMouseSensitivity(model) {
     const m=model.mouse, d=model.toJSON();
     this._set('ms-cm360',m.cmPer360?m.cmPer360.toFixed(1)+' cm':'—');
     this._set('ms-in360',m.inchesPer360?m.inchesPer360.toFixed(1)+' in':'—');
-    this._set('ms-edpi',m.edpi!==null?m.edpi.toString():'—');
+    this._set('ms-edpi',(m.edpi!=null&&isFinite(m.edpi))?String(m.edpi):'—');
     const fc=document.getElementById('sensitivity-format-table');
     if(fc) {
       const f=d.sensitivityFormats;
@@ -109,7 +133,7 @@ class ReportView {
       c.innerHTML='<div class="empty-state"><div class="empty-icon">🎮</div><p>未启用控制器测试</p></div>';
       return;
     }
-    let h='<div class="info-grid" style="margin-bottom:20px"><div class="info-item"><span class="info-label">响应曲线</span><span class="info-value">'+(ctr.responseCurveType||'—')+'</span></div><div class="info-item"><span class="info-label">摇杆灵敏度比值</span><span class="info-value">'+(ctr.stickRatio!=null&&!isNaN(ctr.stickRatio)?ctr.stickRatio.toFixed(2):'—')+'</span></div><div class="info-item"><span class="info-label">摇杆整数灵敏度</span><span class="info-value">'+(ctr.stickInt!=null&&!isNaN(ctr.stickInt)?ctr.stickInt:'—')+'</span></div><div class="info-item"><span class="info-label">有效斜率</span><span class="info-value">'+(ctr.stickSlope!=null&&!isNaN(ctr.stickSlope)?ctr.stickSlope.toFixed(4):'—')+'</span></div><div class="info-item"><span class="info-label">手柄轮询率 (测得下限)</span><span class="info-value">'+(d.hardware.gamepadPollingRate||'—')+' Hz</span></div></div>';
+    let h='<div class="info-grid" style="margin-bottom:20px"><div class="info-item"><span class="info-label">响应曲线</span><span class="info-value">'+(ctr.responseCurveType||'—')+'</span></div><div class="info-item"><span class="info-label">摇杆灵敏度比值</span><span class="info-value">'+(ctr.stickRatio!=null&&!isNaN(ctr.stickRatio)?ctr.stickRatio.toFixed(2):'—')+'</span></div><div class="info-item"><span class="info-label">摇杆整数灵敏度</span><span class="info-value">'+(ctr.stickInt!=null&&!isNaN(ctr.stickInt)?ctr.stickInt:'—')+'</span></div><div class="info-item"><span class="info-label">有效斜率</span><span class="info-value">'+(ctr.stickSlope!=null&&!isNaN(ctr.stickSlope)?ctr.stickSlope.toFixed(4):'—')+'</span></div><div class="info-item"><span class="info-label">手柄轮询率</span><span class="info-value">'+(this._pollingText(d.hardware,true))+'</span></div></div>';
     h+='<p style="font-size:0.8rem;color:var(--text-muted);margin-top:-8px">💡 轮询率由高频采样+timestamp 变化计数法测得, 浏览器内无法超出渲染帧限制时显示为帧率量级(受刷新率限制, 真实值可能更高)。</p>';
     // ★ 全推校准实测数据 (玩家推满转圈测得; 数值经 _esc 转义兜底)
     if(d.hardware.fullPushOmega!=null){
@@ -134,7 +158,7 @@ class ReportView {
     // 线性43标准
     var std={lookSens:4,adsSens:3,curve:'线性 (Response Curve 0)'};
     // 测试者当前参数
-    var cur={lookSens:ctr.apexLookSensitivity||'—',adsSens:ctr.apexAdsSensitivity||'—',curve:ctr.responseCurveType||'—'};
+    var cur={lookSens:(model.currentSens!=null?model.currentSens:(ctr.apexLookSensitivity||'—')),adsSens:(ctr.apexAdsMultiplier!=null?ctr.apexAdsMultiplier:(model.adsMultiplier!=null?model.adsMultiplier:'—')),curve:ctr.responseCurveType||'—'};
     // 综合适配判断
     var fit=apx&&apx.linear43Fit;
     var isFit=fit&&fit.isFit;
@@ -269,6 +293,55 @@ class ReportView {
       if(der.verdict) h+='<p style="margin-top:10px;font-size:0.85rem;color:var(--text-muted)">💬 '+der.verdict+'</p>';
       h+='</div></div>';
     }
+    // ★ 多批次穷举优化 (BatchOptimizer): 批次统计 + 当前最优 + 下一批建议 + 可信度
+    //   数据只来自真实测试批次; 没有记录时不显示, 绝不填充演示数据
+    var opt=apx&&apx.optimizer;
+    if(opt){
+      var fmtP=function(p){
+        if(!p)return '—';
+        return ['yawSpeed','pitchSpeed','yawExtra','deadzone','responseCurve','rampUpTime']
+          .map(function(k){return k+'='+(p[k]==null?'—':p[k]);}).join(' ');
+      };
+      h+='<div class="card" style="background:var(--bg-primary);margin-top:16px"><div class="card-body"><h4 style="margin:0 0 12px 0">🧪 多批次穷举优化</h4>';
+      if(opt.error){
+        h+='<p style="color:var(--danger);font-size:0.85rem">批次记录失败: '+this._esc(opt.error)+'</p>';
+      }else{
+        var sm=opt.summary||{},sr=opt.search||{};
+        h+='<div class="info-grid" style="grid-template-columns:repeat(4,1fr)">';
+        h+='<div class="info-item"><span class="info-label">已记录批次</span><span class="info-value">'+(sm.totalBatches||0)+'</span></div>';
+        h+='<div class="info-item"><span class="info-label">平均综合分</span><span class="info-value">'+(sm.meanScore==null?'—':(sm.meanScore*100).toFixed(1)+'%')+'</span></div>';
+        h+='<div class="info-item"><span class="info-label">搜索可信度</span><span class="info-value">'+(sr.confidence||'—')+'</span></div>';
+        h+='<div class="info-item"><span class="info-label">枚举组合数</span><span class="info-value">'+(sr.evaluated||0)+'</span></div></div>';
+        if(sr.best){
+          h+='<p style="margin-top:10px;font-size:0.85rem">当前最优参数: <b>'+this._esc(fmtP(sr.best.params))+'</b>'+
+             (sr.best.predicted!=null?'（预测综合分 '+(sr.best.predicted*100).toFixed(1)+'%'+(sr.margin!=null?'，领先次优 '+(sr.margin*100).toFixed(1)+' 个百分点':'')+'）':'')+'</p>';
+        }
+        if(opt.next){
+          h+='<p style="margin-top:6px;font-size:0.85rem;color:var(--text-muted)">下一批建议 ['+this._esc(opt.next.action)+']'+
+             (opt.next.params?'：'+this._esc(fmtP(opt.next.params)):'')+' —— '+this._esc(opt.next.reason||'')+'</p>';
+        }
+        // ★ 复测统计: 每个参数组合跑了 n 遍、均值 ± 95% 置信区间, 用于判断"分数差是不是噪声"
+        var cfg=(sm.configTable||[]).slice().sort(function(a,b){return (b.mean||0)-(a.mean||0);}).slice(0,6);
+        if(cfg.length){
+          h+='<div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>参数组合</th><th>重复</th><th>均值</th><th>95% 区间</th></tr></thead><tbody>';
+          cfg.forEach(function(c2){
+            h+='<tr><td style="font-family:var(--font-mono);font-size:0.78rem">'+this._esc(fmtP(c2.params))+'</td>'+
+               '<td>'+this._esc(c2.n)+'</td><td>'+(c2.mean==null?'—':(c2.mean*100).toFixed(1)+'%')+'</td>'+
+               '<td>'+(c2.ci95==null?'—':'±'+(c2.ci95*100).toFixed(1)+'%')+'</td></tr>';
+          },this);
+          h+='</tbody></table></div>';
+        }
+        if(sr.seDiff!=null){
+          h+='<p style="margin-top:6px;font-size:0.8rem;color:var(--text-muted)">显著性门槛: 领先 ≥ '+
+             (Math.max(0.02,1.96*sr.seDiff)*100).toFixed(1)+' 个百分点才算真的更好（复测标准误 '+(sr.seDiff*100).toFixed(1)+'%）</p>';
+        }
+        if(sr.confidenceReason){
+          h+='<p style="margin-top:6px;font-size:0.8rem;color:var(--text-muted)">可信度依据: '+this._esc(sr.confidenceReason)+'</p>';
+        }
+        h+='<p style="margin-top:6px;font-size:0.78rem;color:var(--text-muted)">💡 最优参数由已记录的批次做可加响应面拟合 + 离散网格全枚举得出；批次越少、参数变化越单一，可信度越低。</p>';
+      }
+      h+='</div></div>';
+    }
     ac.innerHTML=h;
   }
   renderScores(model) {
@@ -288,8 +361,13 @@ class ReportView {
   _renderCurveChart(model) {
     const c=document.getElementById('curve-chart');
     if(!c) return;
-    const data=model.controller.responseCurveData;
-    if(!data||!data.length) return;
+    // ★ 真实链路写的是 controller.stickCurve([{input,output}]), demo 写的是 responseCurveData;
+    //   两者都映射成 Chart.js 需要的 {x,y}, 此前键名不匹配导致曲线图恒为空
+    const raw=(model.controller.stickCurve&&model.controller.stickCurve.length)?model.controller.stickCurve:model.controller.responseCurveData;
+    if(!raw||!raw.length) return;
+    const data=raw.map(function(p){ return (p&&p.x!=null)?{x:Number(p.x),y:Number(p.y)}:{x:Number(p.input),y:Number(p.output)}; })
+                  .filter(function(p){ return isFinite(p.x)&&isFinite(p.y); });
+    if(!data.length) return;
     if(this.charts.curve) this.charts.curve.destroy();
     this.charts.curve=new Chart(c.getContext('2d'),{
       type:'scatter',

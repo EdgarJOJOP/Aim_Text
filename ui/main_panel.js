@@ -1,5 +1,39 @@
 class MainPanel {
-  constructor(app) { this.app = app; this._bindSetupPage(); this._bindReportNav(); this._startSetupNav(); }
+  constructor(app) { this.app = app; this._device = 'mouse'; this._bindDeviceToggle(); this._bindSetupPage(); this._bindReportNav(); this._startSetupNav(); }
+  /**
+   * ★ 设备切换: 鼠标模式只显示鼠标参数(DPI), 手柄模式只显示手柄参数(手柄类型/操作/当前灵敏度/轮询率)。
+   * 两种模式共用的 FOV / 重复次数 / 随机种子始终可见。
+   */
+  _bindDeviceToggle() {
+    var tabs = document.querySelectorAll('.device-tab');
+    for (var i = 0; i < tabs.length; i++) {
+      (function (tab, self) {
+        tab.addEventListener('click', function () { self._setDevice(tab.getAttribute('data-device')); });
+      })(tabs[i], this);
+    }
+    this._setDevice('mouse');
+  }
+  _setDevice(dev) {
+    this._device = (dev === 'controller') ? 'controller' : 'mouse';
+    var tabs = document.querySelectorAll('.device-tab');
+    for (var i = 0; i < tabs.length; i++) {
+      var on = tabs[i].getAttribute('data-device') === this._device;
+      if (tabs[i].classList) tabs[i].classList.toggle('active', on);
+    }
+    var panels = document.querySelectorAll('[data-device-panel]');
+    for (var j = 0; j < panels.length; j++) {
+      var show = panels[j].getAttribute('data-device-panel') === this._device;
+      if ('hidden' in panels[j]) panels[j].hidden = !show;
+      if (panels[j].style) panels[j].style.display = show ? '' : 'none';
+    }
+    var btn = document.getElementById('btn-start-test');
+    if (btn) btn.textContent = this._device === 'controller' ? '🎮 开始手柄灵敏度测试 (A)' : '🎯 开始鼠标灵敏度测试 (A)';
+    var hint = document.getElementById('device-hint-text');
+    if (hint) hint.textContent = this._device === 'controller'
+      ? '🎮 当前：手柄模式 · 点「鼠标测试」可切回鼠标参数'
+      : '🖱️ 当前：鼠标模式 · 点「手柄测试」可切换到手柄参数';
+    return this._device;
+  }
   static showPage(pageId) {
     document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
     const page = document.getElementById(pageId);
@@ -11,6 +45,11 @@ class MainPanel {
     if (!btn) return;
     btn.addEventListener('click', () => {
       try {
+      // ★ file:// 双击打开且没联网时, Three.js 会加载失败: 提前给可读提示, 而不是点开始后白屏
+      if (typeof THREE === 'undefined') {
+        this.showToast('⚠️ 3D 库(Three.js)未加载：请联网后刷新页面再试', 'error', 6000);
+        return;
+      }
       const dpi = this._getDpi(), ctrl = this._getControllerType();
       if (!dpi || dpi < 100 || dpi > 25600) {
         this.showToast('⚠️ 请输入有效的 DPI 值（100~25600）', 'error');
@@ -30,6 +69,22 @@ class MainPanel {
       var prOk=isFinite(prV)&&prV>=1&&prV<=1000;
       window.__GAMEPAD_POLLING_RATE__=prOk?prV:0;
       if(pr&&pr.value&&!prOk)this.showToast('⚠️ 轮询率需在 1~1000 Hz 之间', 'error');
+      // ★ 鼠标手填轮询率(8K 鼠标在浏览器里测不准, 以手填为准)
+      var mp=document.getElementById('mouse-polling-input');
+      var mpV=mp?parseInt(mp.value,10):0;
+      var mpOk=isFinite(mpV)&&mpV>=1&&mpV<=8000;
+      window.__MOUSE_POLLING_RATE__=mpOk?mpV:0;
+      if(mp&&mp.value&&!mpOk)this.showToast('⚠️ 鼠标轮询率需在 1~8000 Hz 之间', 'error');
+      // ★ 每阶段轮数 = 10 × 该值(不是重跑整个流程), 1~5
+      var rp=document.getElementById('repeat-input');
+      var rpV=rp?(parseInt(rp.value,10)||1):1;
+      window.__REPEAT_COUNT__=Math.max(1,Math.min(5,rpV));
+      // ★ 场景随机种子(可选): 填了同一个种子, 每遍/每次的目标序列一致, 便于复现
+      var sd=document.getElementById('scene-seed-input');
+      var sdV=sd&&sd.value!==''?parseInt(sd.value,10):NaN;
+      window.__SCENE_SEED__=isFinite(sdV)?(sdV>>>0):null;
+      // ★ 先销毁旧实例(其导航 RAF 与场景监听不会随覆盖自动回收)
+      if(app.testControls&&typeof app.testControls.destroy==='function'){try{app.testControls.destroy();}catch(e2){console.warn('[MainPanel] 旧 TestControls 销毁失败',e2);}}
       app.testControls = new TestControls(app);
       app.testControls.init('test-controls-container');
       MainPanel.showPage('page-test');
@@ -37,7 +92,12 @@ class MainPanel {
   }
   _getDpi() { const i = document.getElementById('dpi-input'); return i ? parseInt(i.value) : 400; }
   _getFov() { const i = document.getElementById('fov-input'); return i ? parseInt(i.value) : 90; }
-  _getControllerType() { const s = document.querySelector('input[name="controller-type"]:checked'); return s ? s.value : 'none'; }
+  _getControllerType() {
+    // 鼠标模式一律 none(即使手柄参数面板里选过类型, 也不影响鼠标流程)
+    if (this._device === 'mouse') return 'none';
+    const s = document.querySelector('input[name="controller-type"]:checked');
+    return s ? s.value : 'xbox';
+  }
   _bindReportNav() {
     const btn = document.getElementById('btn-back-setup');
     if (btn) btn.addEventListener('click', () => MainPanel.showPage('page-setup'));

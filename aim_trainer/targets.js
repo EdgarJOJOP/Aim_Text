@@ -4,7 +4,16 @@
  */
 
 class AimTarget {
-  constructor(type, position, size, lifeTime, speedLevel) {
+  /**
+   * @param {string} type static/moving/flash
+   * @param {object} position THREE.Vector3
+   * @param {number} size 半径
+   * @param {number} lifeTime 0 = 不自动消失
+   * @param {number} speedLevel 0~3
+   * @param {function} [rng] 可选随机源(默认 Math.random), 传入种子化 PRNG 即可复现目标漂移
+   */
+  constructor(type, position, size, lifeTime, speedLevel, rng) {
+    this.rng = typeof rng === 'function' ? rng : Math.random;
     this.type = type;
     this.spawnTime = performance.now();
     this.lifeTime = lifeTime || 0;
@@ -44,8 +53,8 @@ class AimTarget {
       this.tsJitter = lv >= 3;   // ts 模拟: 高频方向急变(tap-strafe)
       this.tsTimer = 0;
       this.moveDir.set(
-        Math.random() > 0.5 ? 1 : -1,
-        (Math.random() > 0.5 ? 0.5 : -0.5) * 0.5,
+        this.rng() > 0.5 ? 1 : -1,
+        (this.rng() > 0.5 ? 0.5 : -0.5) * 0.5,
         0
       ).normalize();
     }
@@ -63,10 +72,10 @@ class AimTarget {
       // ★ ts 模拟: 2~4Hz 高频横向急变(tap-strafe 方向翻转), 快速档(level 3)启用
       if (this.tsJitter) {
         this.tsTimer += dt;
-        if (this.tsTimer >= 0.25 + Math.random() * 0.25) {
+        if (this.tsTimer >= 0.25 + this.rng() * 0.25) {
           this.tsTimer = 0;
           this.moveDir.x *= -1;
-          this.moveDir.y = (Math.random() > 0.5 ? 0.5 : -0.5) * 0.5;
+          this.moveDir.y = (this.rng() > 0.5 ? 0.5 : -0.5) * 0.5;
           this.moveDir.normalize();
         }
       }

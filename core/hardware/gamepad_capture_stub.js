@@ -254,12 +254,36 @@ class GamepadCapture {
   }
 
   /**
-   * ★ 报告用轮询率 (优先变化计数法 EWMA, 回退相邻差值法)。
+   * ★ 轮询率信息(带来源与限制标记)。
+   *   优先用 gamepad.timestamp 的相邻间隔做"密集簇"估计(能分辨 250/500, 1000 只能标 ≥);
+   *   数据不够时退回 2ms 采样计数法(上限 500Hz, 必须标 limited)。
+   * @returns {{hz:number, source:string, limited:boolean, reliability:string, meta:object|null}|null}
+   */
+  getPollingRateInfo() {
+    if (typeof PollingRate !== 'undefined' && this.gpTimestampDiffs && this.gpTimestampDiffs.length >= 8) {
+      var r = PollingRate.estimateFromDiffs(this.gpTimestampDiffs);
+      if (r && r.ok) {
+        return { hz: r.hz, source: 'timestamp-diff', limited: r.limited, reliability: r.reliability, meta: r };
+      }
+    }
+    if (this._pollingRateEwma) {
+      var hz = Math.round(this._pollingRateEwma);
+      return {
+        hz: hz, source: 'change-count', limited: hz >= 480,
+        reliability: hz >= 480 ? 'medium' : 'high', meta: null
+      };
+    }
+    return null;
+  }
+
+  /**
+   * ★ 报告用轮询率 (优先间隔估计, 回退变化计数/相邻差值)。
    * @returns {number|null} Hz
    */
   getPollingRate() {
     this._sampleOnce();
-    if (this._pollingRateEwma) return Math.round(this._pollingRateEwma);
+    var info = this.getPollingRateInfo();
+    if (info) return info.hz;
     // 回退: 基于 gamepad.timestamp 相邻差值 (旧法)
     if (this.gpTimestampDiffs.length >= 5) {
       var d = this.gpTimestampDiffs.slice().sort(function(a, b) { return a - b; });

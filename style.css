@@ -165,6 +165,14 @@ body {
 .toast { position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%); background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px 24px; font-size: 0.9rem; z-index: 9999; box-shadow: var(--shadow); }
 .toast.hidden { opacity: 0; pointer-events: none; }
 .toast.success { border-color: var(--success); }
+
+/* ★ 设备切换(鼠标 / 手柄): 两套输入栏分开显示, 默认鼠标 */
+.device-switch { display: flex; gap: 8px; margin: 0 0 16px; padding: 4px; background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; }
+.device-tab { flex: 1; padding: 12px 16px; border: none; border-radius: 9px; background: transparent; color: var(--text-muted); font-size: 15px; font-family: inherit; cursor: pointer; transition: background .2s, color .2s; }
+.device-tab:hover { color: var(--text-primary); }
+.device-tab.active { background: var(--accent); color: #fff; font-weight: 600; }
+[data-device-panel][hidden] { display: none !important; }
+.device-hint { font-size: 0.85rem; color: var(--text-muted); margin: 8px 0 0; }
 .toast.error { border-color: var(--danger); }
 
 @media (max-width: 768px) {

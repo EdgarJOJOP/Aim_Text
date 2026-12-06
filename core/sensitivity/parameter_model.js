@@ -5,11 +5,15 @@ class ParameterModel {
   constructor() { this.reset(); }
   reset() {
     this.userInput = { dpi: 400, controllerType: 'none', fov: 90 };
-    this.hardware = { mousePollingRate: null, mouseConnection: null, controllerModel: null, controllerConnection: null, controllerFirmware: null };
+    this.hardware = { mousePollingRate: null, mouseConnection: null, mousePollingSource: null, mousePollingMeta: null, controllerModel: null, controllerConnection: null, controllerFirmware: null, gamepadPollingRate: null, gamepadPollingSource: null, gamepadPollingMeta: null };
     this.mouse = { cmPer360: null, inchesPer360: null, edpi: null, gameSensitivityFloat: null, gameSensitivityInt: null, gameSensitivityRaw: null, zoomRatio: 0.85, perScope: [] };
     this.controller = { leftStickInnerDeadzone: null, leftStickOuterDeadzone: null, leftStickAxialDeadzone: null, rightStickInnerDeadzone: null, rightStickOuterDeadzone: null, rightStickAxialDeadzone: null, responseCurveType: null, responseCurveData: [], invertY: null, invertX: null, vibration: null, vibrationIntensity: null, leftTriggerDeadzone: null, rightTriggerDeadzone: null, triggerResponseCurve: null, apexLookSensitivity: null, apexResponseCurve: null, apexAdsMultiplier: null, apexPerOptics: [] };
     this.scores = { flickAccuracy: null, flickAvgTimeMs: null, trackingDeviation: null, trackingScore: null, reactionTimeMs: null, reactionAccuracy: null, hitMap: [], adsTrackingDeviation: null, adsTrackingScore: null };
-    this.meta = { testDate: new Date().toISOString(), testDuration: null, iterations: 0 };
+    this.meta = { testDate: new Date().toISOString(), testDuration: null, iterations: 0, schemaVersion: 2, batchId: null, testStartedAt: null, testEndedAt: null };
+    // ★ 多批次: 本批的输入快照与批次历史(供 BatchOptimizer 记录/比较)
+    this.adsMultiplier = null;   // 开镜倍率(由测试结果计算, 之前未入 toJSON 导致导出丢失)
+    this.currentSens = null;     // 本批测试时游戏内 Look Sensitivity(自变量, 之前完全没记录)
+    this.batchHistory = [];      // 历史批次数组(每项由 BatchOptimizer 生成, 不含原始样本)
     // Apex 控制器适配评估
     this.apex = { linear43Fit: { score: null, isFit: null, reason: '' }, aclParams: null, recommended: null, derivation: null, convergence: null };
   }
@@ -312,7 +316,9 @@ class ParameterModel {
   }
 
   toJSON() {
-    return {meta:this.meta, userInput:this.userInput, hardware:this.hardware, mouse:this.mouse, controller:this.controller, scores:this.scores, apex:this.apex, dpiTable:this.generateDpiTable(), sensitivityFormats:this.generateSensitivityFormatTable(), gameSensitivityTable:this.gameSensitivityTable||[]};
+    return {meta:this.meta, userInput:this.userInput, hardware:this.hardware, mouse:this.mouse, controller:this.controller, scores:this.scores, apex:this.apex,
+      adsMultiplier:this.adsMultiplier, currentSens:this.currentSens, batches:this.batchHistory||[],
+      dpiTable:this.generateDpiTable(), sensitivityFormats:this.generateSensitivityFormatTable(), gameSensitivityTable:this.gameSensitivityTable||[]};
   }
 }
 window.ParameterModel = ParameterModel;

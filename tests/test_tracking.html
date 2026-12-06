@@ -46,7 +46,7 @@ function simulateScene(opts){
       if(this.activeTarget)this.activeTarget=null;
       if(engaged)this.engagedRounds++;else this.unreachedRounds++;
       this.round++;this.trackingElapsed=0;this.trackingEngaged=false;this.trackingTransferMs=null;
-      if(this.round>this.maxRounds)this.completed=true;
+      if(this.round>=this.maxRounds)this.completed=true;
       else this.activeTarget={hit:false,type:'moving'};
     },
 
@@ -88,7 +88,8 @@ function run(){
   total++;log('\n测试2: 接触后 trackingElapsed 增长并在 duration 后推进');
   var sc2=simulateScene({deviation:0.05,angularRadius:0.1});
   var transferAtContact=null;
-  for(var j=0;j<500;j++){sc2.animate(0.01);if(sc2.trackingTransferMs!==null&&transferAtContact===null)transferAtContact=sc2.trackingTransferMs;}
+  // ★ 501 帧: 0.01×500 = 4.999999999999998 < 5, 浮点累加会在正好 500 帧时差一点点未达阈值
+  for(var j=0;j<501;j++){sc2.animate(0.01);if(sc2.trackingTransferMs!==null&&transferAtContact===null)transferAtContact=sc2.trackingTransferMs;}
   check('接触后5秒推进1轮', sc2.round===1 && sc2.engagedRounds===1,
     'round='+sc2.round+' engaged='+sc2.engagedRounds);
   check('首次接触记录转移时间', transferAtContact!==null && transferAtContact>=0,

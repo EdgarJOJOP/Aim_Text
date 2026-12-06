@@ -46,6 +46,7 @@ class TestControls {
     // ★ 保存玩家 FOV(供报告计算, _generateReport 中 m.reset() 会清空 userInput)
     this._fov=this.app.model.userInput.fov||90;
     this.phase=0;this.allResults={};this.testStartTime=performance.now();
+    this._startedAt=new Date().toISOString();this._sd=null;
     this.scene=new AimScene('tc-viewport');if(window.__GAMEPAD__&&window.__GAMEPAD__.connected)this.scene.gamepad=window.__GAMEPAD__;this.scene.invertX=!!window.__GAMEPAD_INVERT_X__;this.scene.invertY=!!window.__GAMEPAD_INVERT_Y__;this.scene.leftHanded=!!window.__GAMEPAD_LEFT_HANDED__;
     // ★ 场景手柄灵敏度按玩家当前 Apex Look Sensitivity 匹配(测试场景全推转速 ≈ 游戏内全推转速)
     var curSens=parseInt(window.__GAMEPAD_CURRENT_SENS__||'4',10);if(!isFinite(curSens))curSens=4;curSens=Math.max(1,Math.min(10,curSens));
@@ -79,8 +80,19 @@ class TestControls {
     var gc=window.__GAMEPAD__;var hp=document.getElementById('tc-controller-help');if(hp&&gc){var st2=gc.poll();hp.style.display=st2?'':'none';}
     // ★ 鼠标测试(不使用手柄)跳过全推校准阶段, 直接从拉枪开始; 报告不显示手柄/Apex 适配
     this._isControllerTest=this.app.model.userInput.controllerType!=='none';
+    // ★ 每批重复次数: 表现为「每阶段轮数 = 10 × N」(而不是把 4 个阶段整跑 N 遍)
+    this._repeats=Math.max(1,Math.min(5,parseInt(window.__REPEAT_COUNT__||'1',10)||1));
+    this._roundsPerStage=10*this._repeats;
+    this._repeatTarget=this._repeats;this._repeatIndex=1;this._repeatAcc=[];
+    if(this.scene&&window.__SCENE_SEED__)this.scene.setSeed(window.__SCENE_SEED__);
     this.phase=this._isControllerTest?0:1; // 鼠标测试 phase 从 1 起(跳过校准序号 0)
     this._showNotice(this._isControllerTest?0:1);
+  }
+  /** 销毁: 停掉导航 RAF, 避免每次开始都叠加一个永久循环 */
+  destroy(){
+    if(this._tcNavRAF!==null&&this._tcNavRAF!==undefined){if(typeof cancelAnimationFrame==='function')cancelAnimationFrame(this._tcNavRAF);this._tcNavRAF=null;}
+    if(this.scene){this.scene.destroy();this.scene=null;}
+    this._repeatAcc=[];
   }
   _startControllerNav(){var s=this;this._tcNavRAF=null;function poll(){s._pollTcNav();s._tcNavRAF=requestAnimationFrame(poll);}s._tcNavRAF=requestAnimationFrame(poll);}
   _pollTcNav(){if(!document.getElementById('page-test').classList.contains('active'))return;if(!window.__GAMEPAD__)return;var btn=document.getElementById('tc-btn-start');if(!btn||btn.disabled)return;var gp=window.__GAMEPAD__;var st=gp.poll();if(!st)return;if(gp.buttonJustPressed('a')||gp.buttonJustPressed('start')){btn.click();}}
@@ -106,34 +118,80 @@ class TestControls {
     var ps=['flick','tracking','ads'];
     var pidx=idx-1;
     if(ps[pidx]==='ads'){var ch=document.getElementById('tc-crosshair');if(ch)ch.style.display='none';if(this.scene){this.scene.yaw=0;this.scene.pitch=0;}}
-    this.scene.phaseIndex=pidx;this.scene.start(ps[pidx],10);
+    this.scene.phaseIndex=pidx;
+    // ★ 轮数 = 10 × 每批重复次数(重复次数不再表现为"整轮再跑一遍")
+    this.scene.start(ps[pidx],this._roundsPerStage||10);
   }
   _onComplete(r){
     if(r&&r.calibration){this.allResults.calibration=r.calibration;this.phase++;this._showNotice(this.phase);return;}
-    this.allResults[this.scene.mode]=r;this.phase++;if(this.phase>=4){this._generateReport();return;}this._showNotice(this.phase);
+    this.allResults[this.scene.mode]=r;this.phase++;
+    if(this.phase>=4){this._generateReport();return;}
+    this._showNotice(this.phase);
+  }
+  /**
+   * ★ 各游戏换算表(纯函数): 按 GameProfiles 声明的范围钳制, 避免出现 COD=75 / BF=150% 这类超出可设范围的值。
+   * @param {number} sens 以 CS2/Apex 口径的灵敏度
+   * @param {number} am 开镜倍率
+   */
+  _buildGameTable(sens,am){
+    var rng=this._gameRanges();
+    var clampV=function(k,v,dec){var r=rng[k];var x=v;if(r&&isFinite(r.min)&&isFinite(r.max))x=Math.max(r.min,Math.min(r.max,v));return dec===0?Math.round(x):parseFloat(x.toFixed(dec));};
+    return [
+      {game:'CS2',format:'sensitivity',value:clampV('CS2',sens,2).toFixed(2),sp:'console: sensitivity '+clampV('CS2',sens,2).toFixed(2)+'; zoom_sensitivity '+am.toFixed(2)},
+      {game:'Valorant',format:'float',value:clampV('VAL',sens/2.22,4).toFixed(4),sp:'设置→鼠标→灵敏度'},
+      {game:'Apex Legends',format:'float',value:clampV('APEX',sens,2).toFixed(2),sp:'设置→鼠标/键盘; ADS倍率: '+am.toFixed(2)},
+      {game:'Overwatch 2',format:'float',value:clampV('OW2',sens*3.33,2).toFixed(2),sp:'设置→控制→灵敏度'},
+      {game:'Call of Duty',format:'int 1-20',value:clampV('COD',sens*7.5,0)+'',sp:'设置→鼠标→灵敏度'},
+      {game:'BF2042',format:'%',value:clampV('BF2042',Math.round(sens*15),0)+'%',sp:'设置→鼠标→灵敏度'},
+      {game:'R6 Siege',format:'int 1-100',value:clampV('R6S',sens*15,0)+'',sp:'设置→控制→灵敏度'},
+      {game:'Destiny 2',format:'int 1-20',value:clampV('D2',sens*5,0)+'',sp:'设置→控制→灵敏度'}
+    ];
+  }
+  /** 从 GameProfiles 里解析各游戏灵敏度的可设范围(min/max), 用于钳制换算值 */
+  _gameRanges(){
+    var out={},ps=this.app.profiles&&this.app.profiles.getAll?this.app.profiles.getAll():[];
+    for(var i=0;i<ps.length;i++){
+      var r=ps[i].sensitivityFormat&&ps[i].sensitivityFormat.range||'';
+      // 兼容 "1~100"、"0.01~20.00"、"1%~100%" 三种写法(首尾都可带 %)
+      var m=/^\s*(-?[\d.]+%?)\s*[~\-]\s*(-?[\d.]+%?)/.exec(r);
+      if(m)out[ps[i].shortName]={min:parseFloat(String(m[1]).replace('%','')),max:parseFloat(String(m[2]).replace('%',''))};
+    }
+    return out;
   }
   _generateReport(){
     var so=document.getElementById('tc-scope-overlay');if(so)so.style.display='none';
     var ch=document.getElementById('tc-crosshair');if(ch)ch.style.display='none';
     document.getElementById('tc-btn-start').textContent='✅ 完成';document.getElementById('tc-btn-start').disabled=false;
     if(this.scene){this.scene.stop();this.scene.destroy();this.scene=null;}
-    var fa=0,fn=0,ts=0,tn=0,frt=0,frc=0,arc=0,aa=0,an=0,art=0,tt=0,ttn=0,pr=0,pn=0,gpr=0,gpn=0,ss=null;
-    Object.keys(this.allResults).forEach(function(k){var r=this.allResults[k];if(r.flickStats){fa+=r.flickStats.accuracy*r.flickStats.total;fn+=r.flickStats.total;frt+=r.flickStats.avgReactionTime*r.flickStats.total;frc+=r.flickStats.total;}if(r.trackingStats){ts+=r.trackingStats.trackingScore;tn++;if(r.trackingStats.avgTransferTime!=null){tt+=r.trackingStats.avgTransferTime;ttn++;}}if(r.adsStats){aa+=r.adsStats.accuracy*r.adsStats.total;an+=r.adsStats.total;art+=r.adsStats.avgReactionTime*r.adsStats.total;arc+=r.adsStats.total;}if(r.pollingRate){pr+=r.pollingRate;pn++;}if(r.gamepadPollingRate){gpr+=r.gamepadPollingRate;gpn++;}if(r.stickSensitivity)ss=r.stickSensitivity;}.bind(this));
+    var fa=0,fn=0,ts=0,tn=0,frt=0,frc=0,arc=0,aa=0,an=0,art=0,tt=0,ttn=0,pr=0,pn=0,gpr=0,gpn=0,ss=null,prMeta=null,gpMeta=null;
+    Object.keys(this.allResults).forEach(function(k){var r=this.allResults[k];if(r.flickStats){fa+=r.flickStats.accuracy*r.flickStats.total;fn+=r.flickStats.total;frt+=(r.flickStats.medianReactionTime!=null?r.flickStats.medianReactionTime:r.flickStats.avgReactionTime)*r.flickStats.total;frc+=r.flickStats.total;}if(r.trackingStats){ts+=r.trackingStats.trackingScore;tn++;if(r.trackingStats.avgTransferTime!=null){tt+=r.trackingStats.avgTransferTime;ttn++;}}if(r.adsStats){aa+=r.adsStats.accuracy*r.adsStats.total;an+=r.adsStats.total;art+=r.adsStats.avgReactionTime*r.adsStats.total;arc+=r.adsStats.total;}if(r.pollingRate){pr+=r.pollingRate;pn++;if(r.pollingMeta)prMeta=r.pollingMeta;}if(r.gamepadPollingRate){gpr+=r.gamepadPollingRate;gpn++;if(r.gamepadPollingMeta)gpMeta=r.gamepadPollingMeta;}if(r.stickSensitivity)ss=r.stickSensitivity;}.bind(this));
     var afa=fn>0?fa/fn:0,ats=tn>0?ts/tn:0,art=frc>0?frt/frc:200,transferTime=ttn>0?tt/ttn:art,aaa=an>0?aa/an:0,apr=pn>0?Math.round(pr/pn):0,agpr=gpn>0?Math.round(gpr/gpn):0,dpi=this.app.model.userInput.dpi;
     // ★ 手动轮询率覆盖: 玩家已知真实轮询率(如 250Hz)时优先使用, 浏览器测得下限仅兜底(受帧率限制不准确)
     var manPoll=window.__GAMEPAD_POLLING_RATE__||0;
     if(manPoll>0)agpr=manPoll;
+    // ★ 鼠标手填: 8K 鼠标在浏览器里受时间戳分辨率限制测不准, 必须允许玩家直接声明
+    var manMouse=window.__MOUSE_POLLING_RATE__||0;
+    if(manMouse>0){apr=manMouse;prMeta=(typeof PollingRate!=='undefined')?PollingRate.fromDeclared(manMouse,'manual'):{ok:true,hz:manMouse,source:'manual',reliability:'declared'};}
+    // ★ 轮询率来源与可靠度: 手动/实测/受限(≥)/未测到, 报告里必须写清楚, 不能把 250 假设当实测
+    var gpSource=manPoll>0?'manual':(gpMeta?(gpMeta.limited?'measured-limited':'measured'):(agpr>0?'measured':'none'));
+    var mouseSource=manMouse>0?'manual':(prMeta?(prMeta.limited?'measured-limited':(prMeta.fallback?'fallback':'measured')):(apr>0?'measured':'none'));
+    if(mouseSource==='measured-limited')apr=null; // 分辨率不足时不展示伪精确值, 只给下界
     var ctl=this.app.model.userInput.controllerType;var ic=35;if(ats<0.6)ic=45;if(afa<0.6)ic=25;var b=360/(dpi*0.022*ic);var af=1+(afa-0.75)*0.6;af=Math.max(0.6,Math.min(1.4,af));var rf=1;if(art>300)rf=1.15;else if(art<180)rf=0.85;var tf=1;if(ats<0.6)tf=0.85;else if(ats>0.9)tf=1.1;var sens=b*af*rf*tf;sens=Math.max(0.1,Math.min(10,sens));var am=an>0&&fn>0?afa/aaa*0.85:0.85;am=Math.max(0.3,Math.min(2,am));if(ctl!=='none'){am=0.9; /* 手柄: Apex 默认 ADS 比, 灵敏度参数由下方严格数学推导得出(不再硬编码 sens=3) */ }
-    var gs=[{game:'CS2',format:'sensitivity',value:sens.toFixed(2),sp:'console: sensitivity '+sens.toFixed(2)+'; zoom_sensitivity '+am.toFixed(2)},{game:'Valorant',format:'float',value:(sens/2.22).toFixed(4),sp:'设置→鼠标→灵敏度'},{game:'Apex Legends',format:'float',value:sens.toFixed(2),sp:'设置→鼠标/键盘; ADS倍率: '+am.toFixed(2)},{game:'Overwatch 2',format:'float',value:(sens*3.33).toFixed(2),sp:'设置→控制→灵敏度'},{game:'Call of Duty',format:'int 1-20',value:Math.round(sens*7.5)+'',sp:'设置→鼠标→灵敏度'},{game:'BF2042',format:'%',value:Math.round(sens*15)+'%',sp:'设置→鼠标→灵敏度'},{game:'R6 Siege',format:'int 1-100',value:Math.round(sens*15)+'',sp:'设置→控制→灵敏度'},{game:'Destiny 2',format:'int 1-20',value:Math.round(sens*5)+'',sp:'设置→控制→灵敏度'}];
+    var gs=this._buildGameTable(sens,am);
     var ctrlType=this.app.model.userInput.controllerType;var m=this.app.model;m.reset();m.setDpi(dpi);m.setControllerType(ctrlType);m.setFov(this._fov||90);m.calculateFromGameSensitivity(sens);
-    if(!this._sd)this._sd={};if(ss){this._sd.ratio=ss.ratio;this._sd.intVal=ss.intVal;this._sd.slope=ss.slope;this._sd.curveData=ss.curveData;}m.hardware.mousePollingRate=apr;m.hardware.mouseConnection=apr>0?apr+' Hz':'—';m.controller.stickRatio=this._sd.ratio||null;m.controller.stickInt=this._sd.intVal||null;m.controller.stickSlope=this._sd.slope||null;m.controller.stickCurve=this._sd.curveData||[];m.hardware.gamepadPollingRate=agpr;if(ctl!=='none'){var gp2=window.__GAMEPAD__;m.hardware.controllerModel=gp2&&gp2.id?gp2.id.split('(')[0].trim():'\u672a\u77e5\u624b\u67c4';var manP2=window.__GAMEPAD_POLLING_RATE__||0;m.hardware.controllerConnection=manP2>0?('\u624b\u52a8\u8f93\u5165 '+agpr+' Hz'):(agpr>0?'\u65e0\u7ebf':'\u6709\u7ebf');m.controller.responseCurveType='\u7ebf\u6027';m.controller.invertX=!!window.__GAMEPAD_INVERT_X__;m.controller.invertY=!!window.__GAMEPAD_INVERT_Y__;m.controller.leftStickInnerDeadzone=0.15;m.controller.leftStickOuterDeadzone=0.95;m.controller.rightStickInnerDeadzone=0.15;m.controller.rightStickOuterDeadzone=0.95;m.controller.leftTriggerDeadzone=0.05;m.controller.rightTriggerDeadzone=0.05;}
+    if(!this._sd)this._sd={};if(ss){this._sd.ratio=ss.ratio;this._sd.intVal=ss.intVal;this._sd.slope=ss.slope;this._sd.curveData=ss.curveData;}m.hardware.mousePollingRate=apr;m.hardware.mouseConnection=apr>0?apr+' Hz':'—';m.hardware.mousePollingLowerBound=(prMeta&&prMeta.lowerBoundHz)||null;m.controller.stickRatio=this._sd.ratio||null;m.controller.stickInt=this._sd.intVal||null;m.controller.stickSlope=this._sd.slope||null;m.controller.stickCurve=this._sd.curveData||[];m.hardware.gamepadPollingRate=agpr;m.hardware.mousePollingSource=mouseSource;m.hardware.gamepadPollingSource=gpSource;m.hardware.mousePollingMeta=prMeta;m.hardware.gamepadPollingMeta=gpMeta;if(ctl!=='none'){var gp2=window.__GAMEPAD__;m.hardware.controllerModel=gp2&&gp2.id?gp2.id.split('(')[0].trim():'\u672a\u77e5\u624b\u67c4';var manP2=window.__GAMEPAD_POLLING_RATE__||0;m.hardware.controllerConnection=manP2>0?('\u624b\u52a8\u8f93\u5165 '+agpr+' Hz'):(agpr>0?'\u65e0\u7ebf':'\u6709\u7ebf');m.controller.responseCurveType='\u7ebf\u6027';m.controller.invertX=!!window.__GAMEPAD_INVERT_X__;m.controller.invertY=!!window.__GAMEPAD_INVERT_Y__;m.controller.leftStickInnerDeadzone=0.15;m.controller.leftStickOuterDeadzone=0.95;m.controller.rightStickInnerDeadzone=0.15;m.controller.rightStickOuterDeadzone=0.95;m.controller.leftTriggerDeadzone=0.05;m.controller.rightTriggerDeadzone=0.05;}
     m.scores.flickAccuracy=afa;m.scores.flickAvgTimeMs=art;m.scores.trackingScore=ats;m.scores.trackingDeviation=ats>0?(1-ats)*0.5:null;
     // ★ 开镜跟枪统计 (ADS 移动靶, 来自 scene._getResults 的 adsTracking)
     var adsT=this.allResults['ads']&&this.allResults['ads'].adsTracking;
     m.scores.adsTrackingDeviation=adsT?adsT.avgDeviation:null;
     m.scores.adsTrackingScore=adsT?adsT.trackingScore:null;
-    m.scores.reactionTimeMs=art;m.scores.reactionAccuracy=afa;m.scores.hitMap=[];if(fn>0){for(var i=0;i<50;i++)m.scores.hitMap.push({x:(Math.random()-0.5)*2,y:(Math.random()-0.5)*2,hit:Math.random()<afa});}
-    m.meta.iterations=3;m.meta.testDuration=(performance.now()-this.testStartTime)/1000;m.gameSensitivityTable=gs;m.adsMultiplier=parseFloat(am.toFixed(2));
+    m.scores.reactionTimeMs=art;m.scores.reactionAccuracy=afa;
+    // ★ 命中分布改为真实落点(准心与目标的角偏差), 不再用 Math.random 伪造; 见 _buildHitMap
+    m.scores.hitMap=this._buildHitMap();m.scores.hitMapSource='measured';
+    // ★ 本批自变量与真实批次信息(此前完全没记录, 导致多批无法比较)
+    m.currentSens=parseInt(window.__GAMEPAD_CURRENT_SENS__||'0',10)||null;
+    m.meta.testDate=this._startedAt||m.meta.testDate;
+    m.meta.iterations=Object.keys(this.allResults).length;m.meta.testDuration=(performance.now()-this.testStartTime)/1000;m.gameSensitivityTable=gs;m.adsMultiplier=parseFloat(am.toFixed(2));
     // ★ Apex 控制器适配评估 (v3: 严格数学推导, 输入实测目标/玩家角速度 + 全推校准)
     if(ctl!=='none'){
       var tr=this.allResults['tracking']&&this.allResults['tracking'].trackingStats;
@@ -151,7 +209,202 @@ class TestControls {
       }
     }
     var ph=document.getElementById('tc-placeholder');if(ph)ph.style.display='';
+    // ★ 多批次记录 + 穷举优化(BatchOptimizer): 每批落一条不可变记录, 并给出当前最优与下一批该测什么
+    this._recordBatch(m,afa,ats,art,fn,tn,am,agpr,dpi,ctl);
     if(this.app.reportView){this.app.reportView.render(m);MainPanel.showPage('page-report');}
+  }
+  /** 合并 N 遍同参数测试(加权平均); 射击样本拼接后供真实落点图使用 */
+  _mergeResults(list){
+    var keys={},i,k;
+    for(i=0;i<list.length;i++)for(k in list[i])keys[k]=1;
+    var out={};
+    for(var key in keys){
+      // 校准不是统计块: 取可靠度最高的一遍
+      if(key==='calibration'){
+        var pick=null;
+        for(i=0;i<list.length;i++){var cc=list[i].calibration;if(cc&&(!pick||cc.reliability==='high'))pick=cc;}
+        if(pick)out.calibration=pick;
+        continue;
+      }
+      var stages=[];
+      for(i=0;i<list.length;i++){var r=list[i][key];if(r)stages.push(r);}
+      if(stages.length)out[key]=this._mergeStage(stages);
+    }
+    return out;
+  }
+  _mergeStage(stages){
+    var n=stages.length;
+    var num=function(v){return (typeof v==='number'&&isFinite(v))?v:null;};
+    var wavg=function(get,weight){var s=0,w=0;for(var j=0;j<n;j++){var v=num(get(stages[j]));var kk=weight?num(weight(stages[j])):1;if(v!==null&&kk!==null&&kk>0){s+=v*kk;w+=kk;}}return w>0?s/w:null;};
+    var sum=function(get){var s=0,any=false;for(var j=0;j<n;j++){var v=num(get(stages[j]));if(v!==null){s+=v;any=true;}}return any?s:null;};
+    var maxOf=function(get){var m=null;for(var j=0;j<n;j++){var v=num(get(stages[j]));if(v!==null&&(m===null||v>m))m=v;}return m;};
+    // 校准已在 _mergeResults 里单独处理; 这里只合并射击/跟枪统计块
+    var out={};
+    ['flickStats','adsStats'].forEach(function(bk){
+      if(!stages.some(function(s){return s[bk];}))return;
+      var total=sum(function(s){return s[bk]&&s[bk].total;})||0;
+      var hits=sum(function(s){return s[bk]&&s[bk].hits;})||0;
+      var med=wavg(function(s){return s[bk]&&s[bk].medianReactionTime;},function(s){return s[bk]&&s[bk].hits;});
+      if(med===null)med=wavg(function(s){return s[bk]&&s[bk].medianReactionTime;});
+      out[bk]={
+        total:total,hits:hits,accuracy:total>0?hits/total:0,
+        avgReactionTime:wavg(function(s){return s[bk]&&s[bk].avgReactionTime;},function(s){return s[bk]&&s[bk].total;})||0,
+        medianReactionTime:med,
+        timeoutShots:sum(function(s){return s[bk]&&s[bk].timeoutShots;})||0,
+        avgAimTime:wavg(function(s){return s[bk]&&s[bk].avgAimTime;},function(s){return s[bk]&&s[bk].hits;})
+      };
+    });
+    var trk=function(field){return function(s){return s.trackingStats&&s.trackingStats[field];};};
+    if(stages.some(function(s){return s.trackingStats;})){
+      var dev=wavg(trk('avgDeviation'),trk('samples'));
+      out.trackingStats={
+        samples:sum(trk('samples'))||0,
+        avgDeviation:dev,
+        maxDeviation:maxOf(trk('maxDeviation')),
+        timeOnTarget:wavg(trk('timeOnTarget')),
+        trackingScore:dev===null?0:Math.max(0,Math.min(1,1-dev*2)),
+        avgTransferTime:wavg(trk('avgTransferTime')),
+        rounds:sum(trk('rounds'))||0,
+        engagedRounds:sum(trk('engagedRounds'))||0,
+        unreachedRounds:sum(trk('unreachedRounds'))||0,
+        targetAngularSpeed:wavg(trk('targetAngularSpeed')),
+        playerAngularSpeed:wavg(trk('playerAngularSpeed')),
+        frameSamples:sum(trk('frameSamples'))||0,
+        avgDeviationFrame:wavg(trk('avgDeviationFrame')),
+        timeOnTargetRelative:wavg(trk('timeOnTargetRelative'))
+      };
+    }
+    var atrk=function(field){return function(s){return s.adsTracking&&s.adsTracking[field];};};
+    if(stages.some(function(s){return s.adsTracking;})){
+      var adev=wavg(atrk('avgDeviation'),atrk('samples'));
+      out.adsTracking={
+        samples:sum(atrk('samples'))||0,
+        avgDeviation:adev,
+        maxDeviation:maxOf(atrk('maxDeviation')),
+        timeOnTarget:wavg(atrk('timeOnTarget')),
+        trackingScore:adev===null?0:Math.max(0,Math.min(1,1-adev*2))
+      };
+    }
+    var pr=wavg(function(s){return s.pollingRate;});if(pr!==null)out.pollingRate=Math.round(pr);
+    var gpr=wavg(function(s){return s.gamepadPollingRate;});if(gpr!==null)out.gamepadPollingRate=Math.round(gpr);
+    var ss=null;for(var si=0;si<n;si++)if(stages[si].stickSensitivity)ss=stages[si].stickSensitivity;
+    if(ss)out.stickSensitivity=ss;
+    var shots=function(field){var a=[];for(var j=0;j<n;j++){var arr=stages[j][field];if(arr&&arr.length)a=a.concat(arr);}return a.slice(-500);};
+    out.flickShots=shots('flickShots');out.adsShots=shots('adsShots');
+    out.trackingSampleCount=sum(function(s){return s.trackingSampleCount;})||0;
+    return out;
+  }
+  /**
+   * ★ 把一批测试按轮次切成 N 块(每块 10 轮), 用块间离散度估计噪声 → 标准误。
+   * 这样"重复次数=4"只表现为每阶段 40 轮, 不必把 4 个阶段整跑 4 遍。
+   * 分块按射击/样本出现的顺序等分(每轮最多一次射击, 顺序即轮次)。
+   */
+  _blockScores(){
+    var N=Math.max(1,this._repeats||1),opt=this.app.optimizer;
+    if(N<2||!opt)return [];
+    var r=this.allResults||{},scores=[];
+    var flick=(r.flick&&r.flick.flickShots)||[];
+    var ads=(r.ads&&r.ads.adsShots)||[];
+    var trk=((r.tracking&&r.tracking.trackingSamples)||[]).filter(function(s){return s.m!=='ads';});
+    var slice=function(arr,k){
+      var out=[],n=arr.length;
+      for(var i=0;i<n;i++){if(Math.min(N-1,Math.floor(i*N/n))===k)out.push(arr[i]);}
+      return out;
+    };
+    for(var k=0;k<N;k++){
+      var fs=slice(flick,k),as=slice(ads,k),ts=slice(trk,k);
+      var fa=0,fn=0,rt=[];
+      var eat=function(list){for(var i=0;i<list.length;i++){var s=list[i];fn++;if(s.hit){fa++;if(s.reactionTime!=null)rt.push(s.reactionTime);}}};
+      eat(fs);eat(as);
+      var dev=ts.length?ts.reduce(function(a,b){return a+(b.deviation||0);},0)/ts.length:null;
+      var metrics={
+        flickAccuracy:fn>0?fa/fn:null,
+        trackingScore:dev===null?null:Math.max(0,Math.min(1,1-dev*2)),
+        reactionTimeMs:rt.length?rt.sort(function(a,b){return a-b;})[Math.floor(rt.length/2)]:null,
+        capacity:null
+      };
+      var sc=opt.score({metrics:metrics});
+      if(sc.score!==null&&isFinite(sc.score))scores.push(sc.score);
+    }
+    return scores;
+  }
+  /** 单遍测试的综合指标(用于复测的标准差) */
+  _passMetrics(acc){
+    var fa=0,fn=0,ts=0,tn=0,frt=0,frc=0;
+    for(var k in acc){var r=acc[k];if(!r||r.calibration)continue;
+      if(r.flickStats&&r.flickStats.total>0){fa+=r.flickStats.accuracy*r.flickStats.total;fn+=r.flickStats.total;frt+=(r.flickStats.medianReactionTime!=null?r.flickStats.medianReactionTime:r.flickStats.avgReactionTime)*r.flickStats.total;frc+=r.flickStats.total;}
+      if(r.trackingStats){ts+=r.trackingStats.trackingScore||0;tn++;}
+    }
+    var cap=null,c=acc.calibration;
+    if(c&&c.omegaFullPush!=null){var tg=(acc.tracking&&acc.tracking.trackingStats&&acc.tracking.trackingStats.targetAngularSpeed)||1;cap=c.omegaFullPush/Math.max(6,tg*2.2);}
+    return {flickAccuracy:fn>0?fa/fn:null,trackingScore:tn>0?ts/tn:null,reactionTimeMs:frc>0?frt/frc:null,capacity:cap};
+  }
+  /** 样本标准差 */
+  _std(arr){
+    if(!arr||arr.length<2)return null;
+    var m=arr.reduce(function(a,b){return a+b;},0)/arr.length;
+    var v=arr.reduce(function(a,b){return a+(b-m)*(b-m);},0)/(arr.length-1);
+    return Math.sqrt(v);
+  }
+  /**
+   * ★ 真实落点分布: 用每次射击时准心与目标的角偏差(aimOffset)归一化到 [-1,1]。
+   * 1 = 半个水平 FOV。含未命中样本; 无 aimOffset(旧数据)时跳过, 绝不用随机数填充。
+   */
+  _buildHitMap(max){
+    max=max||400;
+    var out=[],fov=this._fov||90,half=fov*Math.PI/360;
+    var arr=this.allResults||{};
+    for(var k in arr){
+      var res=arr[k];if(!res)continue;
+      var push=function(shots,ads){
+        if(!shots)return;
+        for(var i=0;i<shots.length&&out.length<max;i++){
+          var s=shots[i],o=s&&s.aimOffset;
+          if(!o)continue;
+          out.push({x:Math.max(-1,Math.min(1,o.yaw/half)),y:Math.max(-1,Math.min(1,o.pitch/half)),hit:!!s.hit,ads:!!ads,reactionTime:s.reactionTime==null?null:Math.round(s.reactionTime)});
+        }
+      };
+      push(res.flickShots,false);push(res.adsShots,true);
+    }
+    return out;
+  }
+  /**
+   * ★ 批次记录: 把本批参数快照 + 指标 + 设备/设置写入 BatchOptimizer,
+   * 并把「当前最优 / 下一步建议」挂到 m.apex.optimizer 供报告渲染。
+   * 没有 ACL 参数(鼠标模式)时不记录——那类批次无法参与 ACL 搜索, 记进去只会污染拟合。
+   */
+  _recordBatch(m,afa,ats,art,fn,tn,am,agpr,dpi,ctl){
+    var BO=(typeof BatchOptimizer!=='undefined')?BatchOptimizer:window.BatchOptimizer;
+    if(!BO||!m.apex||!m.apex.aclParams||typeof this.app.optimizer==='undefined'||!this.app.optimizer)return;
+    try{
+      var acl=m.apex.aclParams;
+      var params={yawSpeed:acl.yawSpeed,pitchSpeed:acl.pitchSpeed,yawExtra:acl.yawExtra,deadzone:acl.deadzone,responseCurve:acl.responseCurve,rampUpTime:acl.rampUpTime};
+      var opt=this.app.optimizer;
+      // ★ 复测离散度来自"同一批里的 N 个轮次块", 不再需要整轮重跑
+      var blockScores=this._blockScores();
+      var rec=opt.addBatch({
+        params:params,
+        metrics:{flickAccuracy:afa,trackingScore:ats,reactionTimeMs:art,capacity:m.apex.recommended?m.apex.recommended.capacity:null,flickSamples:fn,trackingSamples:tn,
+          repeats:this._repeats||1,scoreSd:this._std(blockScores),blocks:blockScores.length},
+        settings:{dpi:dpi,controllerType:ctl,fov:this._fov||90,inGameSens:m.currentSens,adsMultiplier:am,pollingRate:agpr,controllerModel:m.hardware.controllerModel},
+        startedAt:this._startedAt,endedAt:new Date().toISOString()
+      });
+      if(opt.batches.length>200)opt.batches.splice(0,opt.batches.length-200);
+      var sum=opt.summary(),srch=opt.search(),nxt=opt.planNext();
+      m.apex.optimizer={
+        schemaVersion:opt.schemaVersion,
+        batchId:rec.batch?rec.batch.batchId:null,
+        errors:rec.errors||[],
+        summary:sum,
+        search:{ok:srch.ok,best:srch.best,ranked:srch.ranked,evaluated:srch.evaluated,confidence:srch.confidence,confidenceReason:srch.confidenceReason,margin:srch.margin,testedMargin:srch.testedMargin,requiredMargin:srch.requiredMargin,se:srch.se,seDiff:srch.seDiff,reason:srch.reason||null},
+        next:nxt
+      };
+      m.batchHistory=opt.exportJSON().batches.slice(-50);
+      try{localStorage.setItem('aimtext_batches_v1',JSON.stringify(opt.exportJSON()));}catch(e){}
+    }catch(e){
+      if(window.console&&console.warn)console.warn('[BatchOptimizer] 批次记录失败',e);
+      m.apex.optimizer={error:String(e&&e.message||e)};
+    }
   }
   // ★ Apex 适配评估 + 推荐参数 (v3: 严格数学推导, 由 parameter_model.computeApexRecommendation 驱动, 无启发式硬编码)
   _calculateApexFit(flickAcc, trackingScore, reactionTime, stickSens, gamepadPollingRate, omegaTarget, omegaPlayer, omegaFullPush) {
